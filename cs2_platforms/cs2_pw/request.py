@@ -53,6 +53,18 @@ class PerfectWorldApi:
         self.uid = uid
         self.token = token
 
+    async def get_match_radar(self, player, mid, start, end):
+        from .radar import match_radar
+        return await match_radar(self.uid, self.token, player, mid, start, end)
+
+    async def get_match_radar_peaks(self, roster, mid, end, current):
+        from .radar import match_radar_peaks
+        return await match_radar_peaks(self.uid, self.token, roster, mid, end, current)
+
+    async def get_daily_radar(self, player, cutoff):
+        from .radar import daily_radar
+        return await daily_radar(self, player, cutoff)
+
     async def get_token(self) -> Optional[List[str]]:
         if self.uid and self.token:
             return [self.uid, self.token]

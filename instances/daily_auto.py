@@ -66,11 +66,12 @@ class DailyAuto(BaseInstance):
             self.send_message(self.message)
 
         log.info(f"[DailyAuto] 启动，计划每天 {self.send_time} 发送固定消息")
-        schedule.every().day.at(self.send_time).do(safe_send)
+        scheduler = schedule.Scheduler()
+        scheduler.every().day.at(self.send_time).do(safe_send)
 
         try:
             while True:
-                schedule.run_pending()
+                scheduler.run_pending()
                 time.sleep(1)
         except KeyboardInterrupt:
             log.info("[DailyAuto] 程序已停止")

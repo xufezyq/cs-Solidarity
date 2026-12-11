@@ -1,0 +1,27 @@
+.rr { --rr-line:#384c59; --rr-fill:#192733; --rr-ink:#c7d8e2; --rr-a:#78e6ca; --rr-b:#ffd193; padding:6px 14px 10px; }
+.rr-day { --rr-line:#cfdbe2; --rr-fill:#f2f6f9; --rr-ink:#405464; --rr-a:#087b76; --rr-b:#a65509; }
+.rr h2 { margin:4px 0; font-size:16px; }
+.rr .rr-legend { color:var(--rr-ink); margin:5px 0; font-size:12px; }
+.rr-legend i,.rr-legend em { display:inline-block; width:22px; margin-right:5px; vertical-align:middle; border-top:3px solid var(--rr-a); }
+.rr-legend em { border-top:2px dashed var(--rr-b); }
+.rr-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; }
+.rr-person { grid-column:span 2; min-width:0; background:var(--rr-fill); text-align:center; padding:4px 0; }
+.rr-n1 .rr-person { grid-column:1/-1; }
+.rr-n2 .rr-person,.rr-n4 .rr-person { grid-column:span 3; }
+.rr-n5 .rr-person:nth-child(4) { grid-column:2/span 2; }
+.rr-n5 .rr-person:nth-child(5) { grid-column:4/span 2; }
+.rr-person small { display:block; color:var(--rr-ink); }
+.rr-person svg { display:block; width:100%; height:112px; }
+.rr-day .rr-person svg { height:145px; }
+.rr svg text { fill:var(--rr-ink); font-size:12px; }
+.rr-ring { fill:none; stroke:var(--rr-line); }
+.rr-solid { fill:var(--rr-a); fill-opacity:.16; stroke:var(--rr-a); stroke-width:2.4; }
+.rr-dash { fill:none; stroke:var(--rr-b); stroke-dasharray:5 3; stroke-width:2.4; }
+.rr .rr-data { width:100%; margin:6px 0; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+.rr-data th,.rr-data td { border-top:1px solid var(--rr-line); padding:4px 2px; text-align:center; }
+.rr-data tr th:first-child { text-align:left; }
+.rr-match .rr-person { border-top:2px solid var(--player); --rr-a:var(--player); --rr-b:var(--player); }
+.rr-match .rr-person b { color:var(--player); }
+.rr-match .rr-person .rr-dash { stroke-opacity:.8; stroke-width:1.9; }
+.rr-match .rr-legend i,.rr-match .rr-legend em { border-color:var(--rr-ink); }
+.rr-best { display:inline-block; min-width:2.2em; border-radius:3px; padding:0 3px; color:var(--player); background:color-mix(in srgb,var(--player) 17%,transparent); }

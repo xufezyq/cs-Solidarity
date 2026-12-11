@@ -5,11 +5,13 @@ import json
 import asyncio
 import re
 import threading
+from collections import deque
 from uuid import uuid4
 from instances import cs2_match_report as reports
+from instances import cs2_daily_digest as digest
 from utils.steam_report_image import avatar, render_png
 import html
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 from pathlib import Path
 from core import wechat_instance
@@ -20,6 +22,7 @@ from cs2_platforms.cs2_5e.reporter import FiveEStatsReporter
 from core.base_instance import BaseInstance
 from cs2_platforms.cs2_pw.request import PerfectWorldApi
 from utils.steam_archive import archive_pw_season_data
+from utils.steam_state import edit_json, write_json, state_lock
 from utils.steam_timeline import SteamTimelineRecorder
 import logging
 import requests
@@ -38,8 +41,6 @@ try:
 except ImportError:
     APP_VERSION = "1.0.0"
 
-# 配置文件读写锁，防止后台线程和 Web 面板同时写入导致损坏
-_config_lock = threading.Lock()
 
 class SteamAuto(BaseInstance):
     DEFAULT_GAME_EVENT_MUTE_CONFIG = {
@@ -66,7 +67,7 @@ class SteamAuto(BaseInstance):
         ('min_score', '吊车尾', '📉', 'min_score', False),
     ]
 
-    def __init__(self, steam_api_key=None, steam_id=None, wechat_groups=None, monitored_friends=None, enable_all_friends=True, code_update_lines=None, check_interval=60, perfect_world_config=None, check_news_interval=3600, enable_news_check=True, friend_pw_history_stats=None, friend_5e_history_stats=None, friend_official_history_stats=None, cached_news_gids=None, game_event_mute_config=None, config_path='config.json', data_path=None, debug=False):
+    def __init__(self, steam_api_key=None, steam_id=None, wechat_groups=None, monitored_friends=None, enable_all_friends=True, code_update_lines=None, check_interval=60, perfect_world_config=None, check_news_interval=3600, enable_news_check=True, friend_pw_history_stats=None, friend_5e_history_stats=None, friend_official_history_stats=None, cached_news_gids=None, game_event_mute_config=None, config_path='config.json', data_path=None, debug=False, game_event_summary_minutes=5):
         # 优先从环境变量读取配置
         self.steam_api_key = steam_api_key or os.getenv('STEAM_API_KEY')
         self.steam_id = steam_id or os.getenv('STEAM_ID')
@@ -91,6 +92,15 @@ class SteamAuto(BaseInstance):
         self.cached_friend_list = None # 缓存好友列表，避免频繁调用 API
         self.code_update_lines = code_update_lines or []
         self.check_interval = check_interval
+        try:
+            self.game_event_summary_minutes = int(game_event_summary_minutes)
+        except (TypeError, ValueError, OverflowError):
+            self.game_event_summary_minutes = 5
+        if not 1 <= self.game_event_summary_minutes <= 1440:
+            self.game_event_summary_minutes = 5
+        self._pending_game_messages = deque()
+        self._game_window_end = None
+        self._game_queue_lock = threading.Lock()
 
         # 好友进入/离开游戏防刷静音（仅内存状态，重启后清空）
         self.game_event_mute_config = self._normalize_game_event_mute_config(game_event_mute_config)
@@ -162,7 +172,7 @@ class SteamAuto(BaseInstance):
         if not Path(config_path).exists():
             raise FileNotFoundError(f"配置文件 {config_path} 不存在")
 
-        with _config_lock:
+        with state_lock:
             with open(config_path, 'r', encoding='utf-8') as f:
                 config = json.load(f)
 
@@ -171,9 +181,13 @@ class SteamAuto(BaseInstance):
     @staticmethod
     def save_config(config, config_path='config.json'):
         """保存配置到文件（线程安全）"""
-        with _config_lock:
-            with open(config_path, 'w', encoding='utf-8') as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
+        write_json(config_path, config)
+
+    def _save_data_fields(self, *fields):
+        with edit_json(self.data_path) as config:
+            for key in fields:
+                config[key] = getattr(self, key)
+            self._update_last_save_time(config)
 
     @staticmethod
     def _run_async_safe(coro):
@@ -279,14 +293,13 @@ class SteamAuto(BaseInstance):
                 })
 
             # 写入数据文件
-            data['monitored_friends'] = friends_config
-            self._update_last_save_time(data)
-            self.save_config(data, target_data_path)
-
-            # enable_all_friends 是配置项，写入配置文件
-            cfg = self.load_config(self.config_path)
-            cfg['enable_all_friends'] = False
-            self.save_config(cfg, self.config_path)
+            with edit_json(target_data_path) as latest:
+                if latest.get('monitored_friends') != monitored_friends and latest.get('monitored_friends'):
+                    return
+                latest['monitored_friends'] = friends_config
+                self._update_last_save_time(latest)
+            with edit_json(self.config_path) as cfg:
+                cfg['enable_all_friends'] = False
 
             log.info(f"[{datetime.now()}] 成功填充 {len(friends_config)} 位好友的信息到数据文件")
             for friend in friends_config:
@@ -368,6 +381,7 @@ class SteamAuto(BaseInstance):
             check_news_interval=config.get('check_news_interval', 3600),
             enable_news_check=config.get('enable_news_check', True),
             game_event_mute_config=config.get('game_event_mute', {}),
+            game_event_summary_minutes=config.get('game_event_summary_minutes', 5),
             config_path=config_path,
             data_path=data_path,
         )
@@ -422,6 +436,7 @@ class SteamAuto(BaseInstance):
             friend_official_history_stats=config.get('friend_official_history_stats'),
             cached_news_gids=config.get('cached_news_gids'),
             game_event_mute_config=config.get('game_event_mute', {}),
+            game_event_summary_minutes=config.get('game_event_summary_minutes', 5),
             config_path=config_path,
             data_path=data_path,
             debug=debug_mode
@@ -442,11 +457,9 @@ class SteamAuto(BaseInstance):
                     data[key] = config.pop(key)
                     has_data = True
             if has_data:
-                with _config_lock:
-                    with open(data_path, 'w', encoding='utf-8') as f:
-                        json.dump(data, f, ensure_ascii=False, indent=2)
-                    with open(config_path, 'w', encoding='utf-8') as f:
-                        json.dump(config, f, ensure_ascii=False, indent=2)
+                with state_lock:
+                    write_json(data_path, data)
+                    write_json(config_path, config)
                 log.info(f"已将数据字段迁移到 {data_path}")
         except Exception as e:
             log.warning(f"数据迁移失败: {e}")
@@ -466,7 +479,7 @@ class SteamAuto(BaseInstance):
             except Exception as e:
                 log.info(f"[{datetime.now()}] 发送消息到 {group} 失败: {e}")
 
-    def send_file(self, file_path: str):
+    def send_file(self, file_path: str, groups=None):
         """
         发送文件到所有配置的微信群/个人
         :param file_path: 要发送的文件路径
@@ -474,14 +487,16 @@ class SteamAuto(BaseInstance):
         if not file_path:
             return
 
-        for group in self.wechat_groups:
+        results = []
+        for group in dict.fromkeys(self.wechat_groups if groups is None else groups):
             try:
-                wechat_instance.send_file(file_path, group)
+                caught = wechat_instance.send_file(file_path, group)
+                results.append(wechat_instance.GroupFileResult(group, True, caught))
                 log.info(f"[{datetime.now()}] 文件已发送到: {group}")
             except Exception as e:
+                results.append(wechat_instance.GroupFileResult(group, False, getattr(e, 'caught', [])))
                 log.info(f"[{datetime.now()}] 发送文件到 {group} 失败: {e}")
-
-        self.cleanup_sent_file(file_path)
+        return results
 
     def cleanup_sent_file(self, file_path):
         try:
@@ -522,17 +537,14 @@ class SteamAuto(BaseInstance):
         else:
             return f"{secs}秒"
 
-    def _check_game_event_mute(self, steam_id, nickname, now_ts):
-        """判断某个好友的进入/离开播报是否需要静音。
-
-        返回 (should_mute, notification)，notification 仅在刚触发新静音时有值。
-        """
+    def _mute_teamspeak_game_event(self, steam_id, now_ts):
+        """保留频繁进出时对 TeamSpeak 联动的抑制。微信群汇总始终记录。"""
         if not self.game_event_mute_enabled or not steam_id:
-            return False, None
+            return False
 
         muted_until = self.friend_game_event_muted_until.get(steam_id, 0)
         if muted_until > now_ts:
-            return True, None
+            return True
 
         if muted_until:
             self.friend_game_event_muted_until.pop(steam_id, None)
@@ -549,20 +561,10 @@ class SteamAuto(BaseInstance):
             muted_until = now_ts + self.game_event_mute_duration_seconds
             self.friend_game_event_muted_until[steam_id] = muted_until
             self.friend_game_event_history[steam_id] = []
-            notification = (
-                f"🔇 {nickname} "
-                f"{self.game_event_mute_window_minutes}分钟内频繁进入/离开游戏，"
-                f"已静音{self.game_event_mute_duration_minutes}分钟。"
-                "期间将不再播报该好友的进入/离开游戏消息。"
-            )
-            log.info(
-                f"[{datetime.now()}] 好友 {nickname}({steam_id}) 触发进入/离开防刷，"
-                f"静音到 {datetime.fromtimestamp(muted_until).strftime('%Y-%m-%d %H:%M:%S')}"
-            )
-            return True, notification
+            return True
 
         self.friend_game_event_history[steam_id] = history
-        return False, None
+        return False
 
     def get_steam_friend_status(self):
         """获取Steam好友列表及其游戏状态"""
@@ -852,7 +854,7 @@ class SteamAuto(BaseInstance):
                 log.exception("保存逐场明细失败")
             fallback = reporter.match_messages[mid]
             output.append(reports.Card(match, fallback))
-        # 晋级等独立通知保留在对应平台战报之后。
+        # 保留未包含在逐场战报中的其他平台消息。
         originals = set(reporter.match_messages.values())
         output.extend(msg for msg in messages if msg not in originals)
         return output
@@ -1027,6 +1029,65 @@ class SteamAuto(BaseInstance):
             except Exception as e:
                 log.info(f"[{datetime.now()}] 记录对局失败 ({match_id}): {e}")
 
+    @staticmethod
+    def _status_send_paused():
+        try:
+            from core import check_maintenance
+        except ImportError:
+            return False
+        return check_maintenance()
+
+    def _drain_game_messages_locked(self):
+        if self._status_send_paused():
+            self._pending_game_messages.clear()
+            return
+        while self._pending_game_messages:
+            self.send_message(self._pending_game_messages[0])
+            self._pending_game_messages.popleft()
+
+    def _finish_game_window(self, deadline):
+        with self._game_queue_lock:
+            if self._game_window_end == deadline:
+                self._game_window_end = None
+                self._drain_game_messages_locked()
+
+    def _queue_game_events(self, events):
+        if not events:
+            return
+        with self._game_queue_lock:
+            if self._status_send_paused():
+                self._pending_game_messages.clear()
+                return
+            now = datetime.now()
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            minute = now.hour * 60 + now.minute
+            interval = self.game_event_summary_minutes
+            end_minute = min((minute // interval + 1) * interval, 1440)
+            deadline = (midnight + timedelta(minutes=end_minute)).timestamp()
+            if self._game_window_end != deadline:
+                # A new poll can win the race with the previous window's timer.
+                self._drain_game_messages_locked()
+                self._game_window_end = deadline
+                timer = threading.Timer(max(0, deadline - now.timestamp()), self._finish_game_window, args=(deadline,))
+                timer.daemon = True
+                timer.start()
+
+            for (kind, game), members in events.items():
+                icon, suffix = ("🎮 ", f" → {game}") if kind == "start" else ("👋 ", f" 离开{game}")
+                names = ""
+                for member in members:
+                    if names and len(icon + names + ", " + member + suffix) > 1800:
+                        self._append_game_line(icon + names + suffix)
+                        names = ""
+                    names = f"{names}, {member}" if names else member
+                self._append_game_line(icon + names + suffix)
+
+    def _append_game_line(self, line):
+        if self._pending_game_messages and len(self._pending_game_messages[-1]) + 1 + len(line) <= 1800:
+            self._pending_game_messages[-1] += "\n" + line
+        else:
+            self._pending_game_messages.append(line)
+
     def check_status_changes(self):
         """检查好友游戏状态变化，并累计今日游玩时长"""
         friend_status_list = self.get_steam_friend_status()
@@ -1034,11 +1095,10 @@ class SteamAuto(BaseInstance):
         if not friend_status_list:
             return
 
-        # 收集本次检查产生的所有通知，按游戏名称分组
-        game_start_messages = {}  # game_name -> [nickname1, nickname2, ...]
-        game_stop_messages = {}  # game_name -> [(nickname, duration_str), ...]
-        game_mute_messages = []
-        
+        # 按本轮首次检测顺序分组，同游戏、同动作的好友共用一行。
+        events = {}
+        teamspeak_starts = {}
+
         # 收集刚结束CS2的好友，用于查询完美战绩
         stopped_cs2_friends = []
 
@@ -1062,14 +1122,9 @@ class SteamAuto(BaseInstance):
 
             # 检查游戏状态变化：从无游戏变为有游戏
             if game_id and game_id != '0' and prev_game_id != game_id:
-                muted, mute_notice = self._check_game_event_mute(steam_id, nickname, current_time)
-                if mute_notice:
-                    game_mute_messages.append(mute_notice)
-                if not muted:
-                    # 按游戏名称分组收集
-                    if game_name not in game_start_messages:
-                        game_start_messages[game_name] = []
-                    game_start_messages[game_name].append(nickname)
+                events.setdefault(("start", game_name), []).append(nickname)
+                if not self._mute_teamspeak_game_event(steam_id, current_time):
+                    teamspeak_starts.setdefault(game_name, []).append(nickname)
 
                 # 保存当前状态及开始时间
                 self.friend_game_status[steam_id] = {
@@ -1097,14 +1152,8 @@ class SteamAuto(BaseInstance):
                 duration = current_time - prev_start_time if prev_start_time else 0
                 duration_str = self.format_duration(duration)
 
-                muted, mute_notice = self._check_game_event_mute(steam_id, nickname, current_time)
-                if mute_notice:
-                    game_mute_messages.append(mute_notice)
-                if not muted:
-                    # 按游戏名称分组收集
-                    if prev_game_name not in game_stop_messages:
-                        game_stop_messages[prev_game_name] = []
-                    game_stop_messages[prev_game_name].append((nickname, duration_str))
+                events.setdefault(("end", prev_game_name), []).append(f"{nickname}({duration_str})")
+                self._mute_teamspeak_game_event(steam_id, current_time)
 
                 # 如果是 CS2 (AppID 730)，离开后查询平台战绩
                 if prev_game_id == '730':
@@ -1157,27 +1206,11 @@ class SteamAuto(BaseInstance):
             if avatar:
                 self.friend_game_status[steam_id]['avatar'] = avatar
 
-        if game_start_messages:
-            self._move_teamspeak_home_for_game_start(game_start_messages)
+        self._queue_game_events(events)
+        if teamspeak_starts:
+            self._move_teamspeak_home_for_game_start(teamspeak_starts)
 
-        # 生成合并的消息
         messages = []
-        
-        # 生成游戏开始消息（按游戏合并）
-        for game_name, nicknames in game_start_messages.items():
-            if len(nicknames) == 1:
-                messages.append(f"🎮 {nicknames[0]} → {game_name}")
-            else:
-                messages.append(f"🎮 {', '.join(nicknames)} → {game_name}")
-        
-        # 生成游戏停止消息（按游戏合并）
-        for game_name, stop_info in game_stop_messages.items():
-            parts = [f"{nick}({dur})" for nick, dur in stop_info]
-            sep = "\n" if messages else ""
-            messages.append(f"{sep}👋 {', '.join(parts)} 离开{game_name}")
-
-        messages.extend(game_mute_messages)
-
         # 查询完美 / 5E / 官匹战绩
         if stopped_cs2_friends:
             if self.pw_api:
@@ -1205,20 +1238,16 @@ class SteamAuto(BaseInstance):
             except Exception as e:
                 log.info(f"[{datetime.now()}] 查询 5E 战绩失败: {e}")
 
-        # 合并所有消息，限制单条长度避免微信截断
-        if messages:
-            # 维护时间内跳过消息发送，但仍更新状态和累计时长
-            try:
-                from core import check_maintenance
-                if check_maintenance():
-                    log.info(f"[{datetime.now()}] 当前在维护时段，跳过消息发送")
-                    return
-            except (ImportError, AttributeError):
-                pass
+        if messages and not self._status_send_paused():
+            with self._game_queue_lock:
+                self._drain_game_messages_locked()
             self._send_status_outputs(messages)
 
         # 保存好友状态到配置文件，供 Web 面板读取
-        self.save_friend_status()
+        try:
+            self.save_friend_status()
+        except (OSError, ValueError) as exc:
+            log.warning("好友状态保存失败 (%s)", type(exc).__name__)
 
     def _send_status_outputs(self, messages):
         batch = ""
@@ -1278,38 +1307,33 @@ class SteamAuto(BaseInstance):
         if not self.monitored_friends:
             return
 
-        try:
-            with open(self.data_path, 'r', encoding='utf-8') as f:
-                config = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            return
+        with edit_json(self.data_path) as config:
+            monitored_friends = config.get('monitored_friends', [])
+            updated = False
 
-        # 更新 monitored_friends 中的状态字段
-        monitored_friends = config.get('monitored_friends', [])
-        updated = False
+            for friend in monitored_friends:
+                if not isinstance(friend, dict):
+                    continue
+                steam_id = friend.get('steamid')
+                if not steam_id:
+                    continue
 
-        for friend in monitored_friends:
-            steam_id = friend.get('steamid')
-            if not steam_id:
-                continue
+                # 从内存状态中获取最新状态
+                game_status = self.friend_game_status.get(steam_id, {})
 
-            # 从内存状态中获取最新状态
-            game_status = self.friend_game_status.get(steam_id, {})
+                # 只有当状态存在时才更新
+                if game_status:
+                    friend['personastate'] = game_status.get('personastate', 0)
+                    friend['gameextrainfo'] = game_status.get('game_name', '')
+                    friend['lastlogoff'] = game_status.get('lastlogoff')
+                    if game_status.get('avatar'):
+                        friend['avatar'] = game_status['avatar']
+                    updated = True
 
-            # 只有当状态存在时才更新
-            if game_status:
-                friend['personastate'] = game_status.get('personastate', 0)
-                friend['gameextrainfo'] = game_status.get('game_name', '')
-                friend['lastlogoff'] = game_status.get('lastlogoff')
-                if game_status.get('avatar'):
-                    friend['avatar'] = game_status['avatar']
-                updated = True
-
-        if updated:
-            config['monitored_friends'] = monitored_friends
-            self._update_last_save_time(config)
-            self.save_config(config, self.data_path)
-            log.debug(f"[{datetime.now()}] 好友状态已保存到数据文件")
+            if updated:
+                config['monitored_friends'] = monitored_friends
+                self._update_last_save_time(config)
+                log.debug(f"[{datetime.now()}] 好友状态已保存到数据文件")
 
     def get_friend_game_stats(self):
         """获取好友今天的游玩统计信息"""
@@ -1441,24 +1465,23 @@ class SteamAuto(BaseInstance):
     def save_pw_nicknames(self):
         """将获取到的完美平台昵称保存到数据文件的 monitored_friends 中"""
         try:
-            data = self.load_config(self.data_path)
-            monitored_friends = data.get('monitored_friends', [])
-            changed = False
-            for friend in monitored_friends:
-                if isinstance(friend, dict):
-                    steamid = friend.get('steamid', '')
-                    pw_nick = self.friend_pw_nickname_map.get(steamid, '')
-                    if pw_nick and friend.get('pw_nickname') != pw_nick:
-                        friend['pw_nickname'] = pw_nick
-                        changed = True
-                    # 移除旧的 nickname 字段
-                    if 'nickname' in friend:
-                        del friend['nickname']
-                        changed = True
-            if changed:
-                self._update_last_save_time(data)
-                self.save_config(data, self.data_path)
-                log.info(f"[{datetime.now()}] 完美平台昵称已保存到 {self.data_path}")
+            with edit_json(self.data_path) as data:
+                monitored_friends = data.get('monitored_friends', [])
+                changed = False
+                for friend in monitored_friends:
+                    if isinstance(friend, dict):
+                        steamid = friend.get('steamid', '')
+                        pw_nick = self.friend_pw_nickname_map.get(steamid, '')
+                        if pw_nick and friend.get('pw_nickname') != pw_nick:
+                            friend['pw_nickname'] = pw_nick
+                            changed = True
+                        # 移除旧的 nickname 字段
+                        if 'nickname' in friend:
+                            del friend['nickname']
+                            changed = True
+                if changed:
+                    self._update_last_save_time(data)
+                    log.info(f"[{datetime.now()}] 完美平台昵称已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存完美平台昵称失败: {e}")
 
@@ -1467,40 +1490,36 @@ class SteamAuto(BaseInstance):
         if not resolved_updates:
             return
         try:
-            data = self.load_config(self.data_path)
-            monitored_friends = data.get('monitored_friends', [])
-            changed = False
-            for friend in monitored_friends:
-                if not isinstance(friend, dict):
-                    continue
-                steamid = str(friend.get('steamid', ''))
-                resolved = resolved_updates.get(steamid)
-                if not resolved:
-                    continue
-                mapping = {
-                    'fivee_nickname': resolved.get('username', ''),
-                    'fivee_domain': resolved.get('domain', ''),
-                    'fivee_uuid': resolved.get('uuid', ''),
-                    'fivee_avatar': resolved.get('avatar', ''),
-                }
-                for key, value in mapping.items():
-                    if value and friend.get(key) != value:
-                        friend[key] = value
-                        changed = True
-            if changed:
-                self._update_last_save_time(data)
-                self.save_config(data, self.data_path)
-                log.info(f"[{datetime.now()}] 5E 用户信息已保存到 {self.data_path}")
+            with edit_json(self.data_path) as data:
+                monitored_friends = data.get('monitored_friends', [])
+                changed = False
+                for friend in monitored_friends:
+                    if not isinstance(friend, dict):
+                        continue
+                    steamid = str(friend.get('steamid', ''))
+                    resolved = resolved_updates.get(steamid)
+                    if not resolved:
+                        continue
+                    mapping = {
+                        'fivee_nickname': resolved.get('username', ''),
+                        'fivee_domain': resolved.get('domain', ''),
+                        'fivee_uuid': resolved.get('uuid', ''),
+                        'fivee_avatar': resolved.get('avatar', ''),
+                    }
+                    for key, value in mapping.items():
+                        if value and friend.get(key) != value:
+                            friend[key] = value
+                            changed = True
+                if changed:
+                    self._update_last_save_time(data)
+                    log.info(f"[{datetime.now()}] 5E 用户信息已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存 5E 用户信息失败: {e}")
 
     def save_history_stats(self):
         """保存历史战绩统计到数据文件"""
         try:
-            config = self.load_config(self.data_path)
-            config['friend_pw_history_stats'] = self.friend_pw_history_stats
-            self._update_last_save_time(config)
-            self.save_config(config, self.data_path)
+            self._save_data_fields('friend_pw_history_stats')
             log.info(f"[{datetime.now()}] 历史战绩统计已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存历史战绩统计失败: {e}")
@@ -1508,10 +1527,7 @@ class SteamAuto(BaseInstance):
     def save_5e_history_stats(self):
         """保存 5E 历史战绩统计到数据文件"""
         try:
-            config = self.load_config(self.data_path)
-            config['friend_5e_history_stats'] = self.friend_5e_history_stats
-            self._update_last_save_time(config)
-            self.save_config(config, self.data_path)
+            self._save_data_fields('friend_5e_history_stats')
             log.info(f"[{datetime.now()}] 5E 历史战绩统计已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存 5E 历史战绩统计失败: {e}")
@@ -1519,10 +1535,7 @@ class SteamAuto(BaseInstance):
     def save_official_history_stats(self):
         """保存官匹历史战绩统计到数据文件"""
         try:
-            config = self.load_config(self.data_path)
-            config['friend_official_history_stats'] = self.friend_official_history_stats
-            self._update_last_save_time(config)
-            self.save_config(config, self.data_path)
+            self._save_data_fields('friend_official_history_stats')
             log.info(f"[{datetime.now()}] 官匹历史战绩统计已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存官匹历史战绩统计失败: {e}")
@@ -1556,10 +1569,7 @@ class SteamAuto(BaseInstance):
     def save_news_cache(self):
         """保存新闻缓存到数据文件"""
         try:
-            config = self.load_config(self.data_path)
-            config['cached_news_gids'] = self.cached_news_gids
-            self._update_last_save_time(config)
-            self.save_config(config, self.data_path)
+            self._save_data_fields('cached_news_gids')
             log.info(f"[{datetime.now()}] 新闻缓存已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存新闻缓存失败: {e}")
@@ -1571,13 +1581,21 @@ class SteamAuto(BaseInstance):
     def save_leaderboard(self):
         """保存排行榜持有者到数据文件"""
         try:
-            config = self.load_config(self.data_path)
-            config['friend_pw_leaderboard'] = self.friend_pw_leaderboard
-            self._update_last_save_time(config)
-            self.save_config(config, self.data_path)
+            self._save_data_fields('friend_pw_leaderboard')
             log.info(f"[{datetime.now()}] 排行榜数据已保存到 {self.data_path}")
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存排行榜数据失败: {e}")
+
+    def _archive_and_clear_history(self, *fields):
+        with state_lock:
+            with edit_json(self.data_path) as config:
+                archive_path = archive_pw_season_data(self.data_path)
+                for key in fields:
+                    config[key] = {}
+                self._update_last_save_time(config)
+            for key in fields:
+                getattr(self, key).clear()
+        return archive_path
 
     def reset_pw_season_records(self):
         """归档并清空完美平台赛季历史极值和排行榜。"""
@@ -1585,22 +1603,7 @@ class SteamAuto(BaseInstance):
         cleared_leaderboard_categories = len(self.friend_pw_leaderboard or {})
 
         try:
-            archive_path = archive_pw_season_data(self.data_path)
-            log.info(f"[{datetime.now()}] 完美赛季数据已归档至 {archive_path}")
-
-            with _config_lock:
-                config = {}
-                if Path(self.data_path).exists():
-                    with open(self.data_path, 'r', encoding='utf-8') as f:
-                        config = json.load(f)
-                config['friend_pw_history_stats'] = {}
-                config['friend_pw_leaderboard'] = {}
-                self._update_last_save_time(config)
-                with open(self.data_path, 'w', encoding='utf-8') as f:
-                    json.dump(config, f, ensure_ascii=False, indent=2)
-
-            self.friend_pw_history_stats = {}
-            self.friend_pw_leaderboard = {}
+            archive_path = self._archive_and_clear_history('friend_pw_history_stats', 'friend_pw_leaderboard')
             log.info(
                 f"[{datetime.now()}] 完美赛季统计已清空: "
                 f"history={cleared_history_players}, leaderboard={cleared_leaderboard_categories}, "
@@ -1621,20 +1624,7 @@ class SteamAuto(BaseInstance):
         cleared_history_players = len(self.friend_5e_history_stats or {})
 
         try:
-            archive_path = archive_pw_season_data(self.data_path)
-            log.info(f"[{datetime.now()}] 5E 赛季数据已归档至 {archive_path}")
-
-            with _config_lock:
-                config = {}
-                if Path(self.data_path).exists():
-                    with open(self.data_path, 'r', encoding='utf-8') as f:
-                        config = json.load(f)
-                config['friend_5e_history_stats'] = {}
-                self._update_last_save_time(config)
-                with open(self.data_path, 'w', encoding='utf-8') as f:
-                    json.dump(config, f, ensure_ascii=False, indent=2)
-
-            self.friend_5e_history_stats = {}
+            archive_path = self._archive_and_clear_history('friend_5e_history_stats')
             log.info(
                 f"[{datetime.now()}] 5E 赛季统计已清空: "
                 f"history={cleared_history_players}, "
@@ -1654,20 +1644,7 @@ class SteamAuto(BaseInstance):
         cleared_history_players = len(self.friend_official_history_stats or {})
 
         try:
-            archive_path = archive_pw_season_data(self.data_path)
-            log.info(f"[{datetime.now()}] 官匹赛季数据已归档至 {archive_path}")
-
-            with _config_lock:
-                config = {}
-                if Path(self.data_path).exists():
-                    with open(self.data_path, 'r', encoding='utf-8') as f:
-                        config = json.load(f)
-                config['friend_official_history_stats'] = {}
-                self._update_last_save_time(config)
-                with open(self.data_path, 'w', encoding='utf-8') as f:
-                    json.dump(config, f, ensure_ascii=False, indent=2)
-
-            self.friend_official_history_stats = {}
+            archive_path = self._archive_and_clear_history('friend_official_history_stats')
             log.info(
                 f"[{datetime.now()}] 官匹赛季统计已清空: "
                 f"history={cleared_history_players}, "
@@ -1972,7 +1949,7 @@ class SteamAuto(BaseInstance):
 
         return "\n".join(lines)
 
-    def build_pw_daily_stats_html(self, pw_stats_data):
+    def build_pw_daily_stats_html(self, pw_stats_data, archived=None):
         """生成今日完美平台战绩 HTML。"""
         if not pw_stats_data:
             return None
@@ -2004,8 +1981,6 @@ class SteamAuto(BaseInstance):
             avg_rating = total_rating / match_count if match_count else 0
             avg_we = total_we / match_count if match_count else 0
             win_rate = wins / match_count * 100 if match_count else 0
-            score_sign = '+' if total_score_change >= 0 else ''
-            stars_sign = '+' if total_stars_change >= 0 else ''
             tone = 'good' if win_rate >= 60 else ('mid' if win_rate >= 40 else 'bad')
             record = f"{wins}胜{losses}负"
             if draws > 0:
@@ -2019,12 +1994,13 @@ class SteamAuto(BaseInstance):
     </div>
     <div class="win-pill {tone}">{win_rate:.0f}%</div>
   </div>
-  <div class="record-line">{record}<span>分数 {score_sign}{total_score_change}</span><span>星 {stars_sign}{total_stars_change}</span></div>
+  <div class="record-line">{record}<span>分数 {digest.metric(stats, total_score_change, '+g', 'total_score_change')}</span><span>星 {digest.metric(stats, total_stars_change, '+g', 'total_stars_change')}</span></div>
   <div class="stat-strip">
-    <div><span>K/D</span><strong>{kd:.1f}</strong></div>
-    <div><span>RT</span><strong>{avg_rating:.2f}</strong></div>
-    <div><span>WE</span><strong>{avg_we:.1f}</strong></div>
+    <div><span>K/D</span><strong>{digest.metric(stats, kd, '.1f', 'total_kills', 'total_deaths')}</strong></div>
+    <div><span>RT</span><strong>{digest.metric(stats, avg_rating, '.2f', 'total_rating')}</strong></div>
+    <div><span>WE</span><strong>{digest.metric(stats, avg_we, '.1f', 'total_we')}</strong></div>
   </div>
+  {digest.personal_card("pw", (archived or {}).get(("pw", steam_id), []), stats)}
 </article>""")
 
         if not cards:
@@ -2076,7 +2052,7 @@ class SteamAuto(BaseInstance):
             return None
         return "\n".join(lines)
 
-    def build_5e_daily_stats_html(self, fivee_stats_data):
+    def build_5e_daily_stats_html(self, fivee_stats_data, archived=None):
         """生成今日 5E 战绩 HTML。"""
         if not fivee_stats_data:
             return None
@@ -2107,7 +2083,6 @@ class SteamAuto(BaseInstance):
             avg_rating = total_rating / match_count if match_count else 0
             avg_rws = total_rws / match_count if match_count else 0
             win_rate = wins / match_count * 100 if match_count else 0
-            elo_sign = '+' if total_elo_change >= 0 else ''
             tone = 'good' if win_rate >= 60 else ('mid' if win_rate >= 40 else 'bad')
             record = f"{wins}胜{losses}负"
             if draws > 0:
@@ -2121,11 +2096,12 @@ class SteamAuto(BaseInstance):
     </div>
     <div class="win-pill {tone}">{win_rate:.0f}%</div>
   </div>
-  <div class="record-line">{record}<span>ELO {elo_sign}{total_elo_change:.2f}</span><span>RWS {avg_rws:.2f}</span></div>
+  <div class="record-line">{record}<span>ELO {digest.metric(stats, total_elo_change, '+.2f', 'total_elo_change')}</span><span>RWS {digest.metric(stats, avg_rws, '.2f', 'total_rws')}</span></div>
   <div class="stat-strip">
-    <div><span>K/D</span><strong>{kd:.1f}</strong></div>
-    <div><span>RT</span><strong>{avg_rating:.2f}</strong></div>
+    <div><span>K/D</span><strong>{digest.metric(stats, kd, '.1f', 'total_kills', 'total_deaths')}</strong></div>
+    <div><span>RT</span><strong>{digest.metric(stats, avg_rating, '.2f', 'total_rating')}</strong></div>
   </div>
+  {digest.personal_card("5e", (archived or {}).get(("5e", steam_id), []), stats)}
 </article>""")
 
         if not cards:
@@ -2174,7 +2150,7 @@ class SteamAuto(BaseInstance):
             return None
         return "\n".join(lines)
 
-    def build_official_daily_stats_html(self, official_stats_data):
+    def build_official_daily_stats_html(self, official_stats_data, archived=None):
         """生成今日官匹战绩 HTML。"""
         if not official_stats_data:
             return None
@@ -2221,11 +2197,12 @@ class SteamAuto(BaseInstance):
   </div>
   <div class="record-line">{record}</div>
   <div class="stat-strip">
-    <div><span>K/D</span><strong>{kd:.1f}</strong></div>
-    <div><span>RT</span><strong>{avg_rating:.2f}</strong></div>
-    <div><span>RWS</span><strong>{avg_rws:.1f}</strong></div>
-    <div><span>KAST</span><strong>{avg_kast:.0f}%</strong></div>
+    <div><span>K/D</span><strong>{digest.metric(stats, kd, '.1f', 'total_kills', 'total_deaths')}</strong></div>
+    <div><span>RT</span><strong>{digest.metric(stats, avg_rating, '.2f', 'total_rating')}</strong></div>
+    <div><span>RWS</span><strong>{digest.metric(stats, avg_rws, '.1f', 'total_rws')}</strong></div>
+    <div><span>KAST</span><strong>{digest.metric(stats, avg_kast / 100, '.0%', 'total_kast')}</strong></div>
   </div>
+  {digest.personal_card("official", (archived or {}).get(("official", steam_id), []), stats)}
 </article>""")
 
         if not cards:
@@ -2353,11 +2330,35 @@ class SteamAuto(BaseInstance):
         self.friend_5e_daily_stats = {}
         self.friend_official_daily_stats = {}
 
-    def send_daily_stats(self):
-        """发送每日游玩统计（日报 + 排行榜，分条发送）"""
-        log.info(f"[{datetime.now()}] 执行每日统计任务...")
+    async def _pw_daily_radars(self, stats, cutoff):
+        players = []
+        for sid, entry in stats.items():
+            player = {"nickname": entry.get("pw_nickname") or "未知好友"}
+            try:
+                radar = await self.pw_api.get_daily_radar(sid, cutoff)
+                if isinstance(radar, dict):
+                    player["radar"] = radar
+            except Exception as exc:
+                log.info("完美日报六维数据不可用 (%s)", type(exc).__name__)
+            players.append(player)
+        return reports.radar_section(players, daily=True)
+
+    def build_daily_sections(self, radar_html=None, report_day=None):
+        """Assemble the report. A replay can supply its dated radar snapshot."""
         sections = []
-        
+        cutoff = datetime.now(digest.BEIJING)
+        report_day = report_day or cutoff.date()
+        archived = digest.player_matches(self.data_path, report_day)
+        pw_stats_data = digest.daily_totals("pw", self.get_friend_pw_stats(), archived, report_day)
+        fivee_stats_data = digest.daily_totals("5e", self.get_friend_5e_stats(), archived, report_day)
+        official_stats_data = digest.daily_totals("official", self.get_friend_official_stats(), archived, report_day)
+        if radar_html is None and pw_stats_data and self.pw_api and report_day == cutoff.date():
+            try:
+                radar_html = self._run_async_safe(
+                    self._pw_daily_radars(pw_stats_data, cutoff.replace(tzinfo=None)))
+            except Exception as exc:
+                log.info("完美日报六维生成失败 (%s)", type(exc).__name__)
+
         # 1. Steam 今日游玩时长
         try:
             stats_data = self.get_friend_game_stats()
@@ -2383,9 +2384,8 @@ class SteamAuto(BaseInstance):
         # 2. 平台今日战绩（完美 + 5E + 官匹，合并展示）
         combined_parts = []
         try:
-            pw_stats_data = self.get_friend_pw_stats()
             if pw_stats_data:
-                pw_html = self.build_pw_daily_stats_html(pw_stats_data)
+                pw_html = self.build_pw_daily_stats_html(pw_stats_data, archived)
                 if pw_html:
                     combined_parts.append(
                         '<div class="platform-sub"><span style="background:#14b8a6"></span>完美平台</div>'
@@ -2395,9 +2395,8 @@ class SteamAuto(BaseInstance):
             log.info(f"[{datetime.now()}] 完美平台统计失败：{e}")
 
         try:
-            fivee_stats_data = self.get_friend_5e_stats()
             if fivee_stats_data:
-                fivee_html = self.build_5e_daily_stats_html(fivee_stats_data)
+                fivee_html = self.build_5e_daily_stats_html(fivee_stats_data, archived)
                 if fivee_html:
                     combined_parts.append(
                         '<div class="platform-sub"><span style="background:#7c3aed"></span>5E 平台</div>'
@@ -2407,9 +2406,8 @@ class SteamAuto(BaseInstance):
             log.info(f"[{datetime.now()}] 5E 平台统计失败：{e}")
 
         try:
-            official_stats_data = self.get_friend_official_stats()
             if official_stats_data:
-                official_html = self.build_official_daily_stats_html(official_stats_data)
+                official_html = self.build_official_daily_stats_html(official_stats_data, archived)
                 if official_html:
                     combined_parts.append(
                         '<div class="platform-sub"><span style="background:#ef4444"></span>官匹</div>'
@@ -2426,6 +2424,12 @@ class SteamAuto(BaseInstance):
                 'badge': 'Platforms',
                 'accent': '#14b8a6',
                 'class_name': 'section-full section-pw',
+            })
+
+        if radar_html:
+            sections.append({
+                'title': '完美六维对照', 'body_html': radar_html, 'badge': '完美平台',
+                'class_name': 'section-full section-pw', 'accent': '#168b84',
             })
 
         # 3. 完整历史排行榜
@@ -2450,6 +2454,12 @@ class SteamAuto(BaseInstance):
         except Exception as e:
             log.info(f"[{datetime.now()}] 排行榜生成失败：{e}")
 
+        return sections
+
+    def send_daily_stats(self):
+        """生成合并日报并发送，然后重置当日统计。"""
+        log.info(f"[{datetime.now()}] 执行每日统计任务...")
+        sections = self.build_daily_sections()
         if sections:
             self.send_daily_stats_image(sections, "daily_report")
 
@@ -2514,20 +2524,21 @@ class SteamAuto(BaseInstance):
         self.check_status_changes()
         
         # 设置定时任务：每 check_interval 秒检查一次好友游戏状态变化
-        schedule.every(check_interval).seconds.do(self.check_status_changes)
+        scheduler = schedule.Scheduler()
+        scheduler.every(check_interval).seconds.do(self.check_status_changes)
         
         # 设置每日定时任务：每天 23:55 执行每日更新任务
-        schedule.every().day.at("23:55").do(self.daily_update_tasks)  
+        scheduler.every().day.at("23:55").do(self.daily_update_tasks)
         
         # 设置定时任务：定期检查 CS2 新闻（如果启用）
         if self.enable_news_check:
             check_news_interval = int(self.check_news_interval) if isinstance(self.check_news_interval, (int, float, str)) else 3600
             log.info(f"[{datetime.now()}] 已启用新闻检查，将每 {check_news_interval} 秒检查一次 CS2 新闻")
-            schedule.every(check_news_interval).seconds.do(self.check_cs2_news)
+            scheduler.every(check_news_interval).seconds.do(self.check_cs2_news)
         
         try:
             while True:
-                schedule.run_pending()
+                scheduler.run_pending()
                 time.sleep(1)
         except KeyboardInterrupt:
             log.debug(f"\n[{datetime.now()}] 程序已停止")

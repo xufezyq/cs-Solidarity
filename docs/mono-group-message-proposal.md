@@ -38,9 +38,9 @@ Dust II                        31 分钟
 
 | 文件和入口 | 拟修改内容 |
 | --- | --- |
-| [`pw_reporter.py`](../cs2_platforms/cs2_pw/pw_reporter.py)、[`cs2_5e/reporter.py`](../cs2_platforms/cs2_5e/reporter.py)、[`official_reporter.py`](../cs2_platforms/cs2_official/official_reporter.py) 的 `fetch_and_report()` | 在三平台已有的已处理对局里附带卡片用的事实字段。完美和官匹的四杀、五杀等数据目前从 `match_player_details` 读，5E 已有 `kill4`、`kill5`。比分、平台、队伍、个人结果、击杀/死亡/助攻和平台原有指标都保留。普通对局文本、完美晋级等独立通知分别返回，方便卡片成功后仍能保留独立通知。原有取数范围、日报累计和历史统计继续沿用。 |
+| [`pw_reporter.py`](../cs2_platforms/cs2_pw/pw_reporter.py)、[`cs2_5e/reporter.py`](../cs2_platforms/cs2_5e/reporter.py)、[`official_reporter.py`](../cs2_platforms/cs2_official/official_reporter.py) 的 `fetch_and_report()` | 在三平台已有的已处理对局里附带卡片用的事实字段。完美和官匹的四杀、五杀等数据目前从 `match_player_details` 读，5E 已有 `kill4`、`kill5`。比分、平台、队伍、个人结果、击杀/死亡/助攻和平台原有指标都保留。完美 S 段晋级随对应好友的天梯分显示，图片失败时并入该场文字。原有取数范围、日报累计和历史统计继续沿用。 |
 | 拟新增 `instances/cs2_match_report.py`、`instances/templates/cs2_match_card.html` | 同一场的结构化数据生成一张结算单，含每位好友的成绩、各自的六维图和一句直接呈现的评价。平台和比赛 ID 确定归属，原值缺失时只显示可用字段，单场渲染失败以同场短文本降级。 |
-| [`steam_auto.py`](../instances/steam_auto.py) 的三个 `_fetch_*_stats_async()`、`_record_play_records()` 和 `check_status_changes()` | 在现有退出触发点按平台与比赛 ID 去重，逐场独立生成临时文件并入队。复用 `send_file()`，主线程消费后清理。原有晋级、纪录等通知仍有各自的触发条件。 |
+| [`steam_auto.py`](../instances/steam_auto.py) 的三个 `_fetch_*_stats_async()`、`_record_play_records()` 和 `check_status_changes()` | 在现有退出触发点按平台与比赛 ID 去重，逐场独立生成临时文件并入队。复用 `send_file()`，主线程消费后清理。晋级与纪录按各自条件归入相应战报。 |
 | [`steam_timeline.py`](../utils/steam_timeline.py) | 赛后对局按平台和比赛 ID 合并晚到的好友数据。 |
 | [`steam_auto.py`](../instances/steam_auto.py) 的日报区块生成函数和 [日报模板](../instances/templates/daily_stats_card.html) | 在原有玩家位置带入头像。历史榜从原函数选出的持有者 ID 取图，沿用原来的数值、称号和排序。 |
 | [`instconfig/steam_account.json`](../instconfig/steam_account.json) | 实现并验证后更新启动公告；讨论阶段只留预览。 |
@@ -53,7 +53,7 @@ Dust II                        31 分钟
 
 | 消息 | 入口和改法 | 改完在群里看到什么 |
 | --- | --- | --- |
-| Steam 开玩和退出 | `check_status_changes()` 已按游戏收集同轮玩家。把同时启动的人合在一条，CS2 有战报时把退出摘要并入图。 | 群里一眼能看见谁在玩哪款游戏。 |
+| Steam 开玩和退出 | 保持原有进出格式，同轮同游戏同动作合并。按本地时钟每 5 分钟发送积累的记录，有 CS2 战报时先发汇总，再逐场发图。 | 启动、退出和再次启动都保留，空窗口跳过。 |
 | 日报 | `send_daily_stats()` 沿用原卡片和三段布局。好友的头像显示在时长卡、平台玩家名和纪录持有者旁。 | 23:55 一张日报，按熟悉的头像找人。 |
 | CS2 更新 | `check_cs2_news()` 在清洗和翻译后多生成一层短摘要。按原文条目提取最多三条，原文链接留在底部，提取不到可靠要点时直接走现有长文本。 | 「今晚进服前看这三条」，逐条说改了哪里和能看到什么。每条更新优先一条消息。 |
 | 定时消息和信息早报 | [`daily_auto.py`](../instances/daily_auto.py) 的自定义文案按现有配置发出。[`info_push.py`](../instances/info_push.py) 的 `format_message()` 去掉重复边框，按群原有开关展示金价、股票、新闻。 | 「早报」一屏扫完。金价带单位和涨跌，新闻每条一行，缺数据明确显示。 |

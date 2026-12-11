@@ -11,7 +11,8 @@
 import asyncio
 import re
 from datetime import datetime
-from cs2_platforms.match_facts import attach_detail
+from cs2_platforms.daily_totals import update_live
+from cs2_platforms.match_facts import report_sides, text_score, attach_detail
 
 
 class OfficialStatsReporter:
@@ -76,7 +77,7 @@ class OfficialStatsReporter:
 
         all_players = self._collect_player_data(match_groups, match_nicknames)
 
-        await self._update_daily_stats(all_players)
+        update_live("official", self.friend_official_daily_stats, all_players)
         self._update_history_stats(all_players, player_avatar_map)
 
         messages = self._generate_messages(
@@ -156,19 +157,7 @@ class OfficialStatsReporter:
                 newly_discovered = set()
 
                 base = detail.get('base', {})
-                fh1 = base.get('halfScore1', 0)
-                fh2 = base.get('halfScore2', 0)
-                match_base_info[match_id] = {
-                    'firstHalfScore1': fh1,
-                    'firstHalfScore2': fh2,
-                    'secondHalfScore1': base.get('score1', 0) - fh1,
-                    'secondHalfScore2': base.get('score2', 0) - fh2,
-                    'extraScore1': base.get('extraScore1', 0),
-                    'extraScore2': base.get('extraScore2', 0),
-                    'duration': base.get('duration', 0),
-                    'greenMatch': base.get('greenMatch', False),
-                    'map': base.get('map', ''),
-                }
+                match_base_info[match_id] = base
 
                 for player in detail.get('players', []):
                     pid = str(player.get('playerId', ''))
@@ -302,50 +291,6 @@ class OfficialStatsReporter:
         all_players.sort(key=lambda x: x[1].get('rating', 0), reverse=True)
         return all_players
 
-    async def _update_daily_stats(self, all_players: list) -> None:
-        """更新每日官匹统计"""
-        for steam_id, data, _, _, _, nickname, result in all_players:
-            kills = data.get('kill', 0)
-            deaths = data.get('death', 0)
-            assists = data.get('assist', 0)
-            rating = data.get('rating', 0.0)
-            rws = data.get('rws', 0.0)
-            kast = data.get('kast', 0.0)
-            match_id = data.get('matchId', '')
-
-            if steam_id not in self.friend_official_daily_stats:
-                self.friend_official_daily_stats[steam_id] = {
-                    'official_nickname': nickname,
-                    'matches': [],
-                    'wins': 0,
-                    'losses': 0,
-                    'draws': 0,
-                    'total_kills': 0,
-                    'total_deaths': 0,
-                    'total_assists': 0,
-                    'total_rating': 0.0,
-                    'total_rws': 0.0,
-                    'total_kast': 0.0,
-                    'match_count': 0
-                }
-
-            stats = self.friend_official_daily_stats[steam_id]
-            stats['matches'].append(match_id)
-            if result == "胜利":
-                stats['wins'] += 1
-            elif result == "失败":
-                stats['losses'] += 1
-            elif result == "平局":
-                stats['draws'] += 1
-
-            stats['total_kills'] += kills
-            stats['total_deaths'] += deaths
-            stats['total_assists'] += assists
-            stats['total_rating'] += rating
-            stats['total_rws'] += rws
-            stats['total_kast'] += kast
-            stats['match_count'] += 1
-
     def _update_history_stats(self, all_players: list, player_avatar_map: dict) -> None:
         """更新官匹历史最佳战绩"""
         for steam_id, data, _, _, _, nickname, _ in all_players:
@@ -440,12 +385,6 @@ class OfficialStatsReporter:
             players = match_info['players']
 
             base_info = match_base_info.get(match_id, {})
-            fh1 = base_info.get('firstHalfScore1', 0)
-            fh2 = base_info.get('firstHalfScore2', 0)
-            sh1 = base_info.get('secondHalfScore1', 0)
-            sh2 = base_info.get('secondHalfScore2', 0)
-            ex1 = base_info.get('extraScore1', 0)
-            ex2 = base_info.get('extraScore2', 0)
             duration = base_info.get('duration', 0)
             green_match = base_info.get('greenMatch', False)
             detail_map = base_info.get('map', '')
@@ -461,11 +400,8 @@ class OfficialStatsReporter:
             else:
                 result_emoji = '✅' if wins > losses else ('❌' if losses > wins else '🤝')
 
-            score_info = f"{score1}:{score2}"
-            if ex1 > 0 or ex2 > 0:
-                score_info += f" (半场 {fh1}:{fh2}/{sh1}:{sh2} | 加时 {ex1}:{ex2})"
-            elif fh1 > 0 or fh2 > 0:
-                score_info += f" (半场 {fh1}:{fh2}/{sh1}:{sh2})"
+            sides = report_sides(data for _, data, _, _ in players)
+            score_info = text_score({"score1": score1, "score2": score2, **base_info}, sides)
             if duration > 0:
                 score_info += f" | {duration}分钟"
             if green_match:

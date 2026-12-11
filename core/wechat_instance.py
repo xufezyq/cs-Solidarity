@@ -5,6 +5,7 @@ import logging
 import threading
 import random
 import time
+from dataclasses import dataclass, field
 import win32api
 from collections import OrderedDict
 from wxauto import WeChat
@@ -604,6 +605,19 @@ def send_message(message, group, at=None, at_all=False):
                 _get_main()._sending_count = 0
 
 
+@dataclass
+class GroupFileResult:
+    group: str
+    sent: bool
+    caught: list = field(default_factory=list)
+
+
+class FileSendError(RuntimeError):
+    def __init__(self, message, caught):
+        super().__init__(message)
+        self.caught = caught
+
+
 def send_file(filepath, group):
     """发送文件并复用消息发送的窗口/锁保护。"""
     if getattr(_get_main(), 'MOCK_SEND', False):
@@ -636,11 +650,11 @@ def send_file(filepath, group):
                 log.debug(f"[send-file] 预捕获失败（非致命）: {e}")
 
             try:
-                wx.ChatWith(group)
+                if wx.ChatWith(group, notfound='raise') != group:
+                    raise RuntimeError("未打开指定会话")
                 human_delay(400, 900)
             except Exception as e:
-                log.error(f"打开聊天 {group} 失败: {e}")
-                return _filter_unseen_messages(group, pre_caught, source='send-file-pre')
+                raise FileSendError(str(e), _filter_unseen_messages(group, pre_caught, source='send-file-pre')) from e
 
             last_id_before = None
             try:
@@ -650,14 +664,16 @@ def send_file(filepath, group):
             except Exception as e:
                 log.debug(f"[send-file] 读取消息列表失败: {e}")
 
+            send_error = None
             try:
                 log.info(f"[send-file] 发送文件到 {group}: {filepath}")
-                wx.SendFiles(filepath)
+                if wx.SendFiles(filepath) is False:
+                    raise RuntimeError("微信未接受文件")
                 with _get_main()._send_lock:
                     _get_main()._last_send_time = time.time()
             except Exception as send_e:
                 log.error(f"[send-file] SendFiles 异常: {send_e}")
-                raise
+                send_error = send_e
 
             human_delay(400, 1000)
 
@@ -682,7 +698,10 @@ def send_file(filepath, group):
             except Exception as e:
                 log.debug(f"[send-file] 捕获新消息失败: {e}")
 
-            return _filter_unseen_messages(group, pre_caught + post_caught, source='send-file')
+            caught = _filter_unseen_messages(group, pre_caught + post_caught, source='send-file')
+            if send_error is not None:
+                raise FileSendError(str(send_error), caught) from send_error
+            return caught
 
     finally:
         with _get_main()._send_lock:

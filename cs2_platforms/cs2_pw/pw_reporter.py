@@ -5,7 +5,8 @@
 import asyncio
 import re
 from datetime import datetime
-from cs2_platforms.match_facts import attach_detail
+from cs2_platforms.daily_totals import update_live
+from cs2_platforms.match_facts import report_sides, text_score, attach_detail, is_pw_s_promotion
 
 
 class PwStatsReporter:
@@ -91,8 +92,31 @@ class PwStatsReporter:
             match_groups, match_pw_nicknames
         )
 
+        current_by_match = {}
+        for sid, data, *_ in all_players:
+            timing = data.get("_report_base", {})
+            if timing.get("startTime") and timing.get("endTime"):
+                try:
+                    radar = await self.pw_api.get_match_radar(
+                        sid, data["matchId"], timing["startTime"], timing["endTime"])
+                    if isinstance(radar, dict) and radar.get("current"):
+                        data["radar"] = radar
+                        current_by_match.setdefault(data["matchId"], {})[str(sid)] = radar["current"]
+                except Exception as exc:
+                    self.log(f"完美六维明细不可用 ({type(exc).__name__})")
+
+        for mid, current in current_by_match.items():
+            group = match_groups[mid]
+            try:
+                peaks = await self.pw_api.get_match_radar_peaks(
+                    details["rosters"][mid], mid, group[0][1]["_report_base"]["endTime"], current)
+                for _, data in group:
+                    data["_report_peaks"].update(peaks)
+            except Exception as exc:
+                self.log(f"完美全场六维参照不可用 ({type(exc).__name__})")
+
         # 更新统计数据
-        await self._update_daily_stats(all_players)
+        update_live("pw", self.friend_pw_daily_stats, all_players)
         self._update_history_stats(all_players, player_avatar_map)
 
         # 生成消息
@@ -101,16 +125,7 @@ class PwStatsReporter:
             match_mvp_info, match_player_details
         )
 
-        # 检测 S 段位晋级（仅从 <2401 升到 >=2401 时播报）
-        promo_msgs = []
-        for steam_id, data, _, _, _, nickname, _ in all_players:
-            pvpScore = data.get('pvpScore', 0)
-            prev_score = data.get('_prev_pvpScore', 0)
-            if pvpScore >= 2401 and prev_score < 2401:
-                pw_name = data.get('nickName', '') or nickname
-                promo_msgs.append(f"🎉 恭喜 {pw_name} 达到 S 段位！")
-
-        return messages + promo_msgs, all_players
+        return messages, all_players
 
     async def _fetch_match_lists(self, steam_ids: list) -> dict:
         """获取所有好友的对局列表"""
@@ -152,7 +167,7 @@ class PwStatsReporter:
                 # 记录上一场的星星和分数，用于计算变化/晋级检测
                 prev_match = matches[1] if len(matches) > 1 else None
                 last_match['_prev_pvpStars'] = prev_match.get('pvpStars', 0) if prev_match else 0
-                last_match['_prev_pvpScore'] = prev_match.get('pvpScore', 0) if prev_match else 0
+                last_match['_prev_pvpScore'] = prev_match.get('pvpScore') if prev_match else None
 
                 self.log(f"[{datetime.now()}] {steam_id} 发现最近比赛: {match_id}")
 
@@ -172,6 +187,7 @@ class PwStatsReporter:
         match_player_details = {}
         match_base_info = {}
         match_mvp_info = {}
+        rosters = {}
 
         for match_id in match_groups:
             try:
@@ -191,18 +207,7 @@ class PwStatsReporter:
 
                 # 3. 提取全场基础信息（所有玩家共享）
                 base = detail.get('base', {})
-                fh1 = base.get('halfScore1', 0)
-                fh2 = base.get('halfScore2', 0)
-                match_base_info[match_id] = {
-                    'firstHalfScore1': fh1,
-                    'firstHalfScore2': fh2,
-                    'secondHalfScore1': base.get('score1', 0) - fh1,
-                    'secondHalfScore2': base.get('score2', 0) - fh2,
-                    'extraScore1': base.get('extraScore1', 0),
-                    'extraScore2': base.get('extraScore2', 0),
-                    'duration': base.get('duration', 0),
-                    'greenMatch': base.get('greenMatch', False),
-                }
+                match_base_info[match_id] = base
 
                 # 4. 跨匹配：将对局内所有玩家与好友列表比对，发现不在 group 中的好友
                 #    注意：playerId 即为 steam_id
@@ -247,8 +252,9 @@ class PwStatsReporter:
                             if isinstance(md, int) or not md.get('data'):
                                 return sid, None
                             ml = md['data'].get('matchList', [])
-                            if len(ml) >= 2:
-                                return sid, ml[1]
+                            for current, previous in zip(ml, ml[1:]):
+                                if current.get('matchId') == match_id:
+                                    return sid, previous
                             return sid, None
                         except Exception:
                             return sid, None
@@ -258,11 +264,12 @@ class PwStatsReporter:
                         for i, (gsid, gdata) in enumerate(match_groups[match_id]):
                             if gsid == sid and gdata.get('matchId') == match_id:
                                 gdata['_prev_pvpStars'] = prev_match.get('pvpStars', 0) if prev_match else 0
-                                gdata['_prev_pvpScore'] = prev_match.get('pvpScore', 0) if prev_match else 0
+                                gdata['_prev_pvpScore'] = prev_match.get('pvpScore') if prev_match else None
                                 break
 
                 # 5. 重新构建监控好友的 playerId 集合（包含新发现的好友）
                 attach_detail(match_groups[match_id], base, detail['players'], perfect_world=True)
+                rosters[match_id] = [str(p['playerId']) for p in detail['players'] if p.get('playerId')]
                 monitored_player_ids = {str(data.get('playerId', '')) for _, data in match_groups[match_id] if data.get('playerId')}
 
                 # 6. 提取好友相关数据（仅监控好友）
@@ -342,6 +349,7 @@ class PwStatsReporter:
                 match_mvp_info[match_id] = {}
 
         return {
+            'rosters': rosters,
             'nicknames': match_pw_nicknames,
             'player_details': match_player_details,
             'base_info': match_base_info,
@@ -397,58 +405,6 @@ class PwStatsReporter:
         # 按 WE 排序
         all_players.sort(key=lambda x: x[1].get('we', 0), reverse=True)
         return all_players
-
-    async def _update_daily_stats(self, all_players: list) -> None:
-        """更新每日统计"""
-        for steam_id, data, _, _, _, nickname, result in all_players:
-            kills = data.get('kill', 0)
-            deaths = data.get('death', 0)
-            assists = data.get('assist', 0)
-            rating = data.get('rating', 0.0)
-            pwRating = data.get('pwRating', 0.0)
-            we = data.get('we', 0)
-            score_change = data.get('pvpScoreChange', 0)
-            pvpStars = data.get('pvpStars', 0)
-            prev_pvpStars = data.get('_prev_pvpStars', 0)
-            stars_change = pvpStars - prev_pvpStars if pvpStars or prev_pvpStars else 0
-            match_id = data.get('matchId', '')
-
-            if steam_id not in self.friend_pw_daily_stats:
-                self.friend_pw_daily_stats[steam_id] = {
-                    'pw_nickname': nickname,
-                    'matches': [],
-                    'wins': 0,
-                    'losses': 0,
-                    'draws': 0,
-                    'total_score_change': 0,
-                    'total_stars_change': 0,
-                    'total_kills': 0,
-                    'total_deaths': 0,
-                    'total_assists': 0,
-                    'total_rating': 0.0,
-                    'total_pw_rating': 0.0,
-                    'total_we': 0,
-                    'match_count': 0
-                }
-
-            stats = self.friend_pw_daily_stats[steam_id]
-            stats['matches'].append(match_id)
-            if result == "胜利":
-                stats['wins'] += 1
-            elif result == "失败":
-                stats['losses'] += 1
-            elif result == "平局":
-                stats['draws'] += 1
-
-            stats['total_score_change'] += score_change
-            stats['total_stars_change'] = stats.get('total_stars_change', 0) + stars_change
-            stats['total_kills'] += kills
-            stats['total_deaths'] += deaths
-            stats['total_assists'] += assists
-            stats['total_rating'] += rating
-            stats['total_pw_rating'] += pwRating
-            stats['total_we'] += we
-            stats['match_count'] += 1
 
     def _update_history_stats(self, all_players: list, player_avatar_map: dict) -> None:
         """更新历史最佳战绩"""
@@ -528,7 +484,7 @@ class PwStatsReporter:
             if pw_name:
                 hist['pw_nickname'] = pw_name
             # 仅在数据有效时标记已处理，防止 0/0/0 对局被永久跳过
-            if kills or deaths or assists or rating > 0 or pwRating > 0:
+            if kills or deaths or data.get('assist', 0) or rating > 0 or pwRating > 0:
                 hist['last_match_id'] = match_id
 
     def _generate_messages(self, match_groups: dict, all_players: list,
@@ -560,12 +516,6 @@ class PwStatsReporter:
 
             # 对局详情
             base_info = match_base_info.get(match_id, {})
-            fh1 = base_info.get('firstHalfScore1', 0)
-            fh2 = base_info.get('firstHalfScore2', 0)
-            sh1 = base_info.get('secondHalfScore1', 0)
-            sh2 = base_info.get('secondHalfScore2', 0)
-            ex1 = base_info.get('extraScore1', 0)
-            ex2 = base_info.get('extraScore2', 0)
             duration = base_info.get('duration', 0)
             green_match = base_info.get('greenMatch', False)
 
@@ -587,11 +537,8 @@ class PwStatsReporter:
                 result_emoji = '✅' if wins > losses else ('❌' if losses > wins else '🤝')
 
             # 比分信息
-            score_info = f"{score1}:{score2}"
-            if ex1 > 0 or ex2 > 0:
-                score_info += f" (半场 {fh1}:{fh2}/{sh1}:{sh2} | 加时 {ex1}:{ex2})"
-            elif fh1 > 0 or fh2 > 0:
-                score_info += f" (半场 {fh1}:{fh2}/{sh1}:{sh2})"
+            sides = report_sides(data for _, data, _, _ in players)
+            score_info = text_score({"score1": score1, "score2": score2, **base_info}, sides)
             if duration > 0:
                 score_info += f" | {duration}分钟"
             if green_match:
@@ -631,7 +578,7 @@ class PwStatsReporter:
                 rating = data.get('rating', 0.0)
                 pwRating = data.get('pwRating', 0.0)
                 we = data.get('we', 0)
-                pvpScore = data.get('pvpScore', 0)
+                pvpScore = data.get('_report_detail', {}).get('pvpScore', data.get('pvpScore', 0))
                 score_change = data.get('pvpScoreChange', 0)
                 score_sign = '+' if score_change >= 0 else ''
                 is_mvp = data.get('pvpMvp', False)
@@ -641,6 +588,8 @@ class PwStatsReporter:
                 stars_change = pvpStars - prev_pvpStars if pvpStars or prev_pvpStars else 0
 
                 tags = mvp_tag
+                if is_pw_s_promotion(data.get('_prev_pvpScore'), pvpScore):
+                    tags += ' · 晋级 S 段'
                 player_detail = match_player_details.get(match_id, {}).get(steam_id, {})
                 four_kill = player_detail.get('fourKill', 0)
                 five_kill = player_detail.get('fiveKill', 0)

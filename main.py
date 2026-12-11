@@ -164,6 +164,17 @@ def restore_wechat():
 # ============================================================
 # 消息处理
 # ============================================================
+def dispatch_caught(target_chat, messages, instances):
+    for msg in messages:
+        msg_content = msg.content if hasattr(msg, 'content') else (msg[1] if isinstance(msg, (list, tuple)) and len(msg) > 1 else str(msg))
+        targets = route_message_to_instances(msg_content, instances)
+        for inst_name, inst in targets:
+            try:
+                inst.handle_message(target_chat, msg)
+            except Exception as e:
+                error(f"{inst_name} 处理失败: {e}")
+
+
 def process_send_message(name, message, orig_senders, instances=None):
     """发送消息并处理发送期间捕获的新消息。返回 True 表示实际发送了消息。"""
     # 检查是否允许发送消息
@@ -203,14 +214,7 @@ def process_send_message(name, message, orig_senders, instances=None):
             if caught_msgs and instances:
                 target_chat = message.get("target") if isinstance(message, dict) else name
                 info(f"捕获到 {len(caught_msgs)} 条来自 {target_chat} 的新消息")
-                for msg in caught_msgs:
-                    msg_content = msg.content if hasattr(msg, 'content') else (msg[1] if isinstance(msg, (list, tuple)) and len(msg) > 1 else str(msg))
-                    targets = route_message_to_instances(msg_content, instances)
-                    for inst_name, inst in targets:
-                        try:
-                            inst.handle_message(target_chat, msg)
-                        except Exception as e:
-                            error(f"{inst_name} 处理失败: {e}")
+                dispatch_caught(target_chat, caught_msgs, instances)
             return True
         else:
             warning(f"未知来源: {name}，已跳过")
@@ -229,7 +233,7 @@ def _needs_wx_send(message):
         return False
     return True
 
-def process_send_file(name, file_path, orig_file_senders):
+def process_send_file(name, file_path, orig_file_senders, instances=()):
     """发送文件。返回 True 表示实际发送了文件。"""
     if not ENABLE_SEND:
         debug(f"[发送文件] 跳过：发送功能已禁用 (name={name})")
@@ -247,9 +251,29 @@ def process_send_file(name, file_path, orig_file_senders):
         human_action_delay()
         sender = orig_file_senders.get(name)
         if sender:
-            sender(file_path)
-            debug("文件发送完成")
-            return True
+            results = sender(file_path)
+            if results is None:  # Legacy instances manage their own delivery.
+                return True
+            if not results:
+                return False
+            sent_any = False
+            for attempt in range(2):
+                failed = []
+                for result in results:
+                    if result.caught and instances:
+                        dispatch_caught(result.group, result.caught, instances)
+                    if result.sent:
+                        sent_any = True
+                    else:
+                        failed.append(result.group)
+                if not failed:
+                    _discard_queued_file(name, file_path, orig_file_senders)
+                    break
+                if attempt or not ENABLE_SEND or is_maintenance_time() or cs2_recording.is_set():
+                    warning(f"文件未全部送出，保留 {file_path}，未送达群数 {len(failed)}")
+                    break
+                results = sender(file_path, groups=failed)
+            return sent_any
         warning(f"未知文件发送来源: {name}，已跳过")
         return False
     except Exception as e:
@@ -296,8 +320,8 @@ def process_all_pending_messages(msg_queue, orig_senders, orig_file_senders=None
                     restore_wechat()
                 window_restored = True
             if send_type == "file":
-                did_send = process_send_file(name, message, orig_file_senders or {})
-                if not did_send:
+                did_send = process_send_file(name, message, orig_file_senders or {}, instances)
+                if not ENABLE_SEND:
                     _discard_queued_file(name, message, orig_file_senders)
             else:
                 did_send = process_send_message(name, message, orig_senders, instances)
@@ -351,14 +375,7 @@ def process_receive_messages(instances):
             info(f"收到 {len(new_msgs)} 个聊天的消息")
             for chat_name, msg_list in new_msgs.items():
                 total_count += len(msg_list)
-                for msg in msg_list:
-                    msg_content = msg.content if hasattr(msg, 'content') else (msg[1] if isinstance(msg, (list, tuple)) and len(msg) > 1 else str(msg))
-                    targets = route_message_to_instances(msg_content, instances)
-                    for name, inst in targets:
-                        try:
-                            inst.handle_message(chat_name, msg)
-                        except Exception as e:
-                            error(f"{name} 处理失败：{e}")
+                dispatch_caught(chat_name, msg_list, instances)
             info(f"共处理 {total_count} 条消息")
         else:
             debug("无新消息")
@@ -531,12 +548,11 @@ def process_web_messages(instances):
     return processed
 
 
-def process_api_send_requests():
+def process_api_send_requests(instances=()):
     """处理 API 发送队列（OpenClaw 等外部 agent 的发送请求）
 
     在主循环中调用，与 msg_queue 同级处理，共享窗口管理和发送锁。
     """
-    global _is_sending, _last_send_time, _sending_count
     if cs2_recording.is_set():
         return 0
 
@@ -569,44 +585,23 @@ def process_api_send_requests():
             if req_type == "text":
                 # 文本消息：走 wechat_instance.send_message（统一 @ 方案）
                 msg = {"content": content, "at": at, "at_all": at_all} if (at or at_all) else content
-                wechat_instance.send_message(msg, target, at=at, at_all=at_all)
-                info(f"[API] 已发送消息到 {target}")
+                caught = wechat_instance.send_message(msg, target, at=at, at_all=at_all)
             elif req_type == "file":
-                # 文件：send_message 不支持文件，保留原有逻辑
-                with _send_lock:
-                    _sending_count += 1
-                    _is_sending = True
-                    _last_send_time = time.time()
-
-                wx = wechat_instance.get_wechat()
-                if not wx:
-                    if result_q:
-                        result_q.put({"success": False, "error": "微信实例未就绪"})
-                    continue
-
-                human_action_delay()
-
-                with _send_op_lock:
-                    wx.ChatWith(target)
-                    human_delay(400, 900)
-                    wx.SendFiles(content)
-                    info(f"[API] 已发送文件 {req.get('filename', '')} 到 {target}")
-
+                caught = wechat_instance.send_file(content, target)
+            else:
+                raise ValueError("不支持的发送类型")
+            if caught and instances:
+                dispatch_caught(target, caught, instances)
             if result_q:
                 result_q.put({"success": True, "message": "已发送"})
             processed += 1
 
         except Exception as e:
+            if isinstance(e, wechat_instance.FileSendError) and instances:
+                dispatch_caught(target, e.caught, instances)
             error(f"[API] 发送失败: {e}")
             if result_q:
                 result_q.put({"success": False, "error": str(e)})
-        finally:
-            if req_type == "file":
-                with _send_lock:
-                    _sending_count -= 1
-                    if _sending_count <= 0:
-                        _is_sending = False
-
     return processed
 
 
@@ -852,7 +847,7 @@ def start_instances(instances):
                 if not msg_queue.empty():
                     process_all_pending_messages(msg_queue, orig_senders, orig_file_senders, instances)
                 if not api_send_queue.empty():
-                    process_api_send_requests()
+                    process_api_send_requests(instances)
                 last_flash_time = time.time()
                 idle_cycle_count = 0
                 # 队列处理完成后，等待一小段时间确保所有后台发送完成

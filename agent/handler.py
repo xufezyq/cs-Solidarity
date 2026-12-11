@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, List
 
+from utils.steam_state import edit_json
 from utils.steam_archive import archive_pw_season_data
 from agent.cs2_video import CS2VideoService
 
@@ -809,21 +810,13 @@ class AgentHandler:
         data_file = self._steam_data_file()
         data_file.parent.mkdir(parents=True, exist_ok=True)
 
-        archive_path = archive_pw_season_data(str(data_file))
-
-        config = {}
-        if data_file.exists():
-            with open(data_file, "r", encoding="utf-8") as f:
-                config = json.load(f)
-
-        history = config.get("friend_pw_history_stats") or {}
-        leaderboard = config.get("friend_pw_leaderboard") or {}
-        config["friend_pw_history_stats"] = {}
-        config["friend_pw_leaderboard"] = {}
-        config["last_update"] = datetime.now().timestamp()
-
-        with open(data_file, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
+        with edit_json(data_file) as config:
+            archive_path = archive_pw_season_data(str(data_file))
+            history = config.get("friend_pw_history_stats") or {}
+            leaderboard = config.get("friend_pw_leaderboard") or {}
+            config["friend_pw_history_stats"] = {}
+            config["friend_pw_leaderboard"] = {}
+            config["last_update"] = datetime.now().timestamp()
 
         return {
             "success": True,
@@ -841,19 +834,11 @@ class AgentHandler:
         data_file = self._steam_data_file()
         data_file.parent.mkdir(parents=True, exist_ok=True)
 
-        archive_path = archive_pw_season_data(str(data_file))
-
-        config = {}
-        if data_file.exists():
-            with open(data_file, "r", encoding="utf-8") as f:
-                config = json.load(f)
-
-        history = config.get("friend_5e_history_stats") or {}
-        config["friend_5e_history_stats"] = {}
-        config["last_update"] = datetime.now().timestamp()
-
-        with open(data_file, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
+        with edit_json(data_file) as config:
+            archive_path = archive_pw_season_data(str(data_file))
+            history = config.get("friend_5e_history_stats") or {}
+            config["friend_5e_history_stats"] = {}
+            config["last_update"] = datetime.now().timestamp()
 
         return {
             "success": True,
@@ -914,19 +899,11 @@ class AgentHandler:
         data_file = self._steam_data_file()
         data_file.parent.mkdir(parents=True, exist_ok=True)
 
-        archive_path = archive_pw_season_data(str(data_file))
-
-        config = {}
-        if data_file.exists():
-            with open(data_file, "r", encoding="utf-8") as f:
-                config = json.load(f)
-
-        history = config.get("friend_official_history_stats") or {}
-        config["friend_official_history_stats"] = {}
-        config["last_update"] = datetime.now().timestamp()
-
-        with open(data_file, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
+        with edit_json(data_file) as config:
+            archive_path = archive_pw_season_data(str(data_file))
+            history = config.get("friend_official_history_stats") or {}
+            config["friend_official_history_stats"] = {}
+            config["last_update"] = datetime.now().timestamp()
 
         return {
             "success": True,

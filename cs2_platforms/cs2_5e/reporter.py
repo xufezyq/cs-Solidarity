@@ -1,5 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+from cs2_platforms.daily_totals import update_live
+from cs2_platforms.match_facts import report_sides, text_score, match_peaks
 
 
 def _to_float(value: Any, default: float = 0.0) -> float:
@@ -68,7 +70,7 @@ class FiveEStatsReporter:
 
         self.log(f"[{datetime.now()}] 共发现 {len(match_groups)} 场有效 5E 比赛，正在生成战报...")
         all_players = await self._collect_player_data(match_groups)
-        self._update_daily_stats(all_players)
+        update_live("5e", self.friend_5e_daily_stats, all_players)
         self._update_history_stats(all_players)
         messages = self._generate_messages(all_players)
         return messages, all_players
@@ -149,8 +151,8 @@ class FiveEStatsReporter:
                 if fight.get(raw_key) in (None, "")]
                 + (["elo"] if any(level_info.get(k) in (None, "") for k in ("origin_elo", "change_elo")) else [])
                 + (["eloChange"] if level_info.get("change_elo") in (None, "") else []),
-            "steam_id": str(steam.get("steamId", "")),
-            "uuid": str(user_data.get("uuid", "")),
+            "steam_id": str(steam.get("steamId") or ""),
+            "uuid": str(user_data.get("uuid") or ""),
             "nickname": str(user_data.get("username", "")),
             "avatar": profile.get("avatarUrl", ""),
             "team": str(fight.get("group_id", "")),
@@ -192,10 +194,18 @@ class FiveEStatsReporter:
             score2 = main.get("group2_all_score", group[0][1].get("group2_all_score"))
             winner = str(main.get("match_winner", ""))
 
-            detail_players = [
-                self._player_from_detail(p)
-                for p in [*(detail.get("group_1") or []), *(detail.get("group_2") or [])]
-            ]
+            roster = [*(detail.get("group_1") or []), *(detail.get("group_2") or [])]
+            detail_players = [self._player_from_detail(p) for p in roster]
+            metrics = ("rating", "kill", "assist", "rws")
+            full_board = {}
+            for player, row in zip(detail_players, roster):
+                pid = player["steam_id"] or player["uuid"]
+                if pid:
+                    fight = row.get("fight") or {}
+                    full_board[pid] = {k: _to_float(fight.get(k), float("nan")) for k in metrics}
+            peaks = match_peaks(full_board, metrics)
+            periods = {f"{field}{i}": main.get(f"group{i}_{source}_score")
+                       for i in (1, 2) for field, source in (("halfScore", "fh"), ("secondHalfScore", "sh"))}
             grouped_steam_ids = {sid for sid, _ in group}
 
             for detail_player in detail_players:
@@ -232,6 +242,8 @@ class FiveEStatsReporter:
 
                 enriched = dict(data)
                 enriched.update({
+                    "_report_base": periods,
+                    "_report_peaks": peaks,
                     "_report_missing": detail_player["missing"],
                     "mapEn": main.get("map_name") or data.get("map_name"),
                     "matchId": match_id,
@@ -276,40 +288,6 @@ class FiveEStatsReporter:
 
         all_players.sort(key=lambda x: x[1].get("rating", 0), reverse=True)
         return all_players
-
-    def _update_daily_stats(self, all_players: list) -> None:
-        for steam_id, data, _, _, _, nickname, result in all_players:
-            stats = self.friend_5e_daily_stats.setdefault(steam_id, {
-                "fivee_nickname": nickname,
-                "matches": [],
-                "wins": 0,
-                "losses": 0,
-                "draws": 0,
-                "total_elo_change": 0.0,
-                "total_kills": 0,
-                "total_deaths": 0,
-                "total_assists": 0,
-                "total_rating": 0.0,
-                "total_rws": 0.0,
-                "total_adr": 0.0,
-                "match_count": 0,
-            })
-            stats["fivee_nickname"] = nickname
-            stats["matches"].append(data.get("match_id") or data.get("matchId", ""))
-            if result == "胜利":
-                stats["wins"] += 1
-            elif result == "失败":
-                stats["losses"] += 1
-            else:
-                stats["draws"] += 1
-            stats["total_elo_change"] += _to_float(data.get("eloChange"))
-            stats["total_kills"] += _to_int(data.get("kill"))
-            stats["total_deaths"] += _to_int(data.get("death"))
-            stats["total_assists"] += _to_int(data.get("assist"))
-            stats["total_rating"] += _to_float(data.get("rating"))
-            stats["total_rws"] += _to_float(data.get("rws"))
-            stats["total_adr"] += _to_float(data.get("adr"))
-            stats["match_count"] += 1
 
     def _update_history_stats(self, all_players: list) -> None:
         for steam_id, data, _, _, _, nickname, _ in all_players:
@@ -375,7 +353,9 @@ class FiveEStatsReporter:
             losses = sum(1 for _, _, _, r in info["players"] if r == "失败")
             draws = sum(1 for _, _, _, r in info["players"] if r == "平局")
             result_emoji = "🤝" if draws else ("✅" if wins > losses else "❌")
-            score_info = f"{info['score1']}:{info['score2']}"
+            periods = info["players"][0][1].get("_report_base", {})
+            sides = report_sides(data for _, data, _, _ in info["players"])
+            score_info = text_score({**periods, "score1": info["score1"], "score2": info["score2"]}, sides)
             if info.get("duration"):
                 score_info += f" | {info['duration']}分钟"
             msg = f"{result_emoji} [5E] {info['map_name']}  {score_info}\n"

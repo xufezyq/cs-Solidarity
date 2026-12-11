@@ -279,13 +279,14 @@ class InfoPush(BaseInstance):
             return
 
         log.info(f"[InfoPush] 启动，计划推送时间：{', '.join(self.push_times)}")
+        scheduler = schedule.Scheduler()
         for push_time in self.push_times:
-            schedule.every().day.at(push_time).do(self.push_to_all_groups)
+            scheduler.every().day.at(push_time).do(self.push_to_all_groups)
             log.debug(f"[InfoPush] 已注册定时任务：{push_time}")
 
         try:
             while True:
-                schedule.run_pending()
+                scheduler.run_pending()
                 time.sleep(1)
         except KeyboardInterrupt:
             log.info("[InfoPush] 程序已停止")

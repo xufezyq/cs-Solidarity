@@ -11,8 +11,11 @@ def archive_pw_season_data(data_path: str) -> str:
     archive_dir = data_file.parent / "steam_data_archives"
     archive_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    now = datetime.now()
+    timestamp = now.strftime("%Y%m%d_%H%M%S")
     archive_path = archive_dir / f"season_{timestamp}.json"
+    if archive_path.exists():
+        archive_path = archive_dir / f"season_{timestamp}_{now.microsecond:06}.json"
 
     config = {}
     if data_file.exists():

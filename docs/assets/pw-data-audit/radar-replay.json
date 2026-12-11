@@ -1,0 +1,508 @@
+{
+  "match": {
+    "platform": "pw",
+    "players": {
+      "皮张侠": {
+        "team": 2,
+        "kill": 18,
+        "death": 15,
+        "assist": 1,
+        "pwRating": 1.36,
+        "rating": 1.36,
+        "we": 9.1,
+        "pvpScore": 2353,
+        "pvpScoreChange": -17,
+        "pvpStars": 0,
+        "_prev_pvpStars": 0,
+        "rws": 5.52,
+        "kast": 13.0,
+        "mvp": false,
+        "pvpMvp": false,
+        "fiveKill": 0,
+        "fourKill": 1,
+        "threeKill": 1,
+        "vs3": 1,
+        "vs4": 0,
+        "vs5": 0,
+        "entryDeath": 0,
+        "headShotRatio": 0.4444,
+        "adpr": 92,
+        "entryKill": 2,
+        "tradeFragCount": 8,
+        "flashSuccess": 21,
+        "radar": {
+          "current": {
+            "count": 1,
+            "rounds": 17,
+            "totals": [
+              1564.0,
+              2,
+              8,
+              0,
+              5,
+              1
+            ]
+          },
+          "prior": {
+            "count": 20,
+            "rounds": 439,
+            "totals": [
+              36057.0,
+              42,
+              61,
+              50,
+              2104,
+              9
+            ]
+          }
+        },
+        "nickname": "皮张侠",
+        "result": "失败",
+        "avatar": "https://img.wmpvp.com/pvp/97/d1/97d1db970fb07f1619f5848ac9cdf3121645709717.jpeg"
+      },
+      "皮能侠": {
+        "team": 2,
+        "kill": 10,
+        "death": 15,
+        "assist": 8,
+        "pwRating": 1.06,
+        "rating": 0.72,
+        "we": 7.4,
+        "pvpScore": 2159,
+        "pvpScoreChange": -27,
+        "pvpStars": 0,
+        "_prev_pvpStars": 0,
+        "rws": 4.63,
+        "kast": 11.0,
+        "mvp": false,
+        "pvpMvp": false,
+        "fiveKill": 0,
+        "fourKill": 0,
+        "threeKill": 1,
+        "vs3": 0,
+        "vs4": 0,
+        "vs5": 0,
+        "entryDeath": 0,
+        "headShotRatio": 0.7,
+        "adpr": 84,
+        "entryKill": 0,
+        "tradeFragCount": 5,
+        "flashSuccess": 13,
+        "radar": {
+          "current": {
+            "count": 1,
+            "rounds": 17,
+            "totals": [
+              1428.0,
+              0,
+              5,
+              0,
+              86,
+              1
+            ]
+          },
+          "prior": {
+            "count": 20,
+            "rounds": 442,
+            "totals": [
+              38136.0,
+              47,
+              75,
+              38,
+              1643,
+              6
+            ]
+          }
+        },
+        "nickname": "皮能侠",
+        "result": "失败",
+        "avatar": "https://img.wmpvp.com/pvp/e5/3f/e53ffd2d041b79f3367168eefc07fa491691408498.jpeg"
+      },
+      "皮帅侠": {
+        "team": 2,
+        "kill": 11,
+        "death": 16,
+        "assist": 7,
+        "pwRating": 1.05,
+        "rating": 0.69,
+        "we": 6.1,
+        "pvpScore": 2100,
+        "_prev_pvpScore": 2129,
+        "pvpScoreChange": -29,
+        "pvpStars": 0,
+        "_prev_pvpStars": 0,
+        "rws": 4.31,
+        "kast": 15.0,
+        "mvp": false,
+        "pvpMvp": false,
+        "fiveKill": 0,
+        "fourKill": 0,
+        "threeKill": 0,
+        "vs3": 0,
+        "vs4": 0,
+        "vs5": 0,
+        "entryDeath": 0,
+        "headShotRatio": 0.7,
+        "adpr": 73,
+        "entryKill": 1,
+        "tradeFragCount": 4,
+        "flashSuccess": 6,
+        "radar": {
+          "current": {
+            "count": 1,
+            "rounds": 17,
+            "totals": [
+              1241.0,
+              1,
+              4,
+              1,
+              0,
+              0
+            ]
+          },
+          "prior": {
+            "count": 20,
+            "rounds": 424,
+            "totals": [
+              33245.0,
+              43,
+              56,
+              42,
+              699,
+              7
+            ]
+          }
+        },
+        "nickname": "皮帅侠",
+        "result": "失败",
+        "avatar": "https://img.wmpvp.com/pvp/0a/24/0a249aa512dab5b601981d217c945d7c1729406944.png"
+      },
+      "皮剑侠": {
+        "team": 2,
+        "kill": 8,
+        "death": 17,
+        "assist": 3,
+        "pwRating": 0.8,
+        "rating": 0.43,
+        "we": 4.3,
+        "pvpScore": 2002,
+        "pvpScoreChange": -31,
+        "pvpStars": 0,
+        "_prev_pvpStars": 0,
+        "rws": 4.53,
+        "kast": 13.0,
+        "mvp": false,
+        "pvpMvp": false,
+        "fiveKill": 0,
+        "fourKill": 0,
+        "threeKill": 0,
+        "vs3": 0,
+        "vs4": 0,
+        "vs5": 0,
+        "entryDeath": 0,
+        "headShotRatio": 0.5714,
+        "adpr": 55,
+        "entryKill": 3,
+        "tradeFragCount": 1,
+        "flashSuccess": 5,
+        "radar": {
+          "current": {
+            "count": 1,
+            "rounds": 17,
+            "totals": [
+              935.0,
+              3,
+              1,
+              1,
+              1,
+              0
+            ]
+          },
+          "prior": {
+            "count": 20,
+            "rounds": 453,
+            "totals": [
+              28327.0,
+              38,
+              49,
+              11,
+              878,
+              7
+            ]
+          }
+        },
+        "nickname": "皮剑侠",
+        "result": "失败",
+        "avatar": "https://img.wmpvp.com/pvp/36/a9/36a91f00aad2a78e584dba55f6e270191772610688.webp"
+      },
+      "皮雳侠": {
+        "team": 2,
+        "kill": 6,
+        "death": 15,
+        "assist": 4,
+        "pwRating": 0.59,
+        "rating": 0.43,
+        "we": 3.9,
+        "pvpScore": 2112,
+        "pvpScoreChange": -36,
+        "pvpStars": 0,
+        "_prev_pvpStars": 0,
+        "rws": 4.54,
+        "kast": 8.0,
+        "mvp": false,
+        "pvpMvp": false,
+        "fiveKill": 0,
+        "fourKill": 0,
+        "threeKill": 0,
+        "vs3": 0,
+        "vs4": 0,
+        "vs5": 0,
+        "entryDeath": 0,
+        "headShotRatio": 0.8,
+        "adpr": 56,
+        "entryKill": 2,
+        "tradeFragCount": 1,
+        "flashSuccess": 10,
+        "radar": {
+          "current": {
+            "count": 1,
+            "rounds": 17,
+            "totals": [
+              952.0,
+              2,
+              1,
+              0,
+              15,
+              1
+            ]
+          },
+          "prior": {
+            "count": 20,
+            "rounds": 453,
+            "totals": [
+              36708.0,
+              47,
+              51,
+              42,
+              1098,
+              7
+            ]
+          }
+        },
+        "nickname": "皮雳侠",
+        "result": "失败",
+        "avatar": "https://cdn.wmpvp.com/avatars/a1e1e00263edbb76b6c3fbedc5e15d74def55fa2.jpg"
+      }
+    },
+    "map": "炙热沙城Ⅱ",
+    "mapUrl": "https://www.csgo.com.cn/images/maps/bg/map_dust2_bg.jpg",
+    "mapEn": "de_dust2",
+    "score1": 13,
+    "score2": 4,
+    "endTime": "2026-04-11 17:59:19",
+    "duration": 23,
+    "halfScore1": 8,
+    "halfScore2": 4,
+    "extraScore1": 0,
+    "extraScore2": 0,
+    "rounds": 17,
+    "peaks": {
+      "kill": 19,
+      "assist": 9,
+      "pwRating": 1.52,
+      "we": 13.1,
+      "adpr": 117,
+      "entryKill": 4,
+      "tradeFragCount": 8,
+      "flashSuccess": 21,
+      "headShotRatio": 0.8,
+      "radarAdr": 117.0,
+      "radarOpening": 4,
+      "radarTrade": 8,
+      "radarAwp": 8,
+      "radarUtility": 123,
+      "radarClutch": 2
+    }
+  },
+  "daily_date": "2026-12-10",
+  "day": {
+    "皮能侠": {
+      "pw_nickname": "皮能侠",
+      "wins": 2,
+      "losses": 2,
+      "draws": 0,
+      "total_score_change": 15,
+      "total_stars_change": 0,
+      "total_kills": 75,
+      "total_deaths": 62,
+      "total_assists": 22,
+      "total_rating": 4.95,
+      "total_pw_rating": 5.23,
+      "total_we": 35.8,
+      "match_count": 4
+    },
+    "皮张侠": {
+      "pw_nickname": "皮张侠",
+      "wins": 2,
+      "losses": 2,
+      "draws": 0,
+      "total_score_change": -3,
+      "total_stars_change": 0,
+      "total_kills": 58,
+      "total_deaths": 62,
+      "total_assists": 24,
+      "total_rating": 3.78,
+      "total_pw_rating": 4.25,
+      "total_we": 32.0,
+      "match_count": 4
+    },
+    "皮剑侠": {
+      "pw_nickname": "皮剑侠",
+      "wins": 1,
+      "losses": 2,
+      "draws": 0,
+      "total_score_change": -19,
+      "total_stars_change": 0,
+      "total_kills": 34,
+      "total_deaths": 52,
+      "total_assists": 20,
+      "total_rating": 2.13,
+      "total_pw_rating": 2.78,
+      "total_we": 18.7,
+      "match_count": 3
+    }
+  },
+  "history": {
+    "皮张侠": {
+      "pw_nickname": "皮张侠",
+      "avatar": "https://img.wmpvp.com/pvp/97/d1/97d1db970fb07f1619f5848ac9cdf3121645709717.jpeg",
+      "max_kills": 26,
+      "min_kills": 6,
+      "max_deaths": 23,
+      "min_deaths": 10,
+      "max_rating": 1.69,
+      "min_rating": 0.39,
+      "max_pw_rating": 1.7,
+      "min_pw_rating": 0.75,
+      "max_we": 12.5,
+      "min_we": 3.8,
+      "max_score": 2022,
+      "min_score": 1952
+    },
+    "皮能侠": {
+      "pw_nickname": "皮能侠",
+      "avatar": "https://img.wmpvp.com/pvp/e5/3f/e53ffd2d041b79f3367168eefc07fa491691408498.jpeg",
+      "max_kills": 26,
+      "min_kills": 6,
+      "max_deaths": 23,
+      "min_deaths": 11,
+      "max_rating": 1.67,
+      "min_rating": 0.46,
+      "max_pw_rating": 1.76,
+      "min_pw_rating": 0.67,
+      "max_we": 12.4,
+      "min_we": 2.9,
+      "max_score": 2061,
+      "min_score": 1986
+    },
+    "皮剑侠": {
+      "pw_nickname": "皮剑侠",
+      "avatar": "https://img.wmpvp.com/pvp/36/a9/36a91f00aad2a78e584dba55f6e270191772610688.webp",
+      "max_kills": 21,
+      "min_kills": 3,
+      "max_deaths": 25,
+      "min_deaths": 14,
+      "max_rating": 1.22,
+      "min_rating": 0.26,
+      "max_pw_rating": 1.19,
+      "min_pw_rating": 0.48,
+      "max_we": 8.6,
+      "min_we": 2.4,
+      "max_score": 1812,
+      "min_score": 1744
+    }
+  },
+  "daily_radar": {
+    "皮能侠": {
+      "recent": {
+        "count": 20,
+        "rounds": 427,
+        "totals": [
+          37138.0,
+          50,
+          64,
+          34,
+          2091,
+          7
+        ]
+      },
+      "season": {
+        "count": 18,
+        "rounds": 382,
+        "totals": [
+          33086.0,
+          46,
+          58,
+          29,
+          1906,
+          7
+        ]
+      },
+      "season_id": "S26"
+    },
+    "皮张侠": {
+      "recent": {
+        "count": 20,
+        "rounds": 427,
+        "totals": [
+          36250.0,
+          38,
+          54,
+          54,
+          1350,
+          4
+        ]
+      },
+      "season": {
+        "count": 18,
+        "rounds": 382,
+        "totals": [
+          33234.0,
+          32,
+          53,
+          43,
+          1245,
+          4
+        ]
+      },
+      "season_id": "S26"
+    },
+    "皮剑侠": {
+      "recent": {
+        "count": 20,
+        "rounds": 451,
+        "totals": [
+          29648.0,
+          31,
+          62,
+          2,
+          1488,
+          3
+        ]
+      },
+      "season": {
+        "count": 10,
+        "rounds": 221,
+        "totals": [
+          13736.0,
+          18,
+          29,
+          0,
+          615,
+          2
+        ]
+      },
+      "season_id": "S26"
+    }
+  }
+}
