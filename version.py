@@ -5,11 +5,14 @@ import subprocess
 from pathlib import Path
 
 
+_VERSION_SERIES = "2.7"
+
+
 def get_version():
     """
     获取自动生成的版本号
-    格式: 1.0.{commit_count}-{short_hash}
-    示例: 1.0.42-a1b2c3d
+    格式: 主版本.次版本.{commit_count}-{short_hash}
+    示例: 2.7.42-a1b2c3d
     """
     try:
         # 获取 Git 提交次数
@@ -26,10 +29,10 @@ def get_version():
             stderr=subprocess.DEVNULL
         ).decode().strip()
         
-        return f"2.6.{commit_count}-{short_hash}"
+        return f"{_VERSION_SERIES}.{commit_count}-{short_hash}"
     except Exception:
         # 如果获取失败，返回默认版本
-        return "2.6.0-dev"
+        return f"{_VERSION_SERIES}.0-dev"
 
 
 def get_version_info():
@@ -74,7 +77,7 @@ def get_version_info():
         }
     except Exception:
         return {
-            'version': '1.0.0-dev',
+            'version': f'{_VERSION_SERIES}.0-dev',
             'full_hash': 'unknown',
             'commit_date': 'unknown',
             'commit_message': 'unknown',
