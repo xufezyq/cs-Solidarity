@@ -1,0 +1,367 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root {
+  color-scheme:dark;
+  --bg:#121a23;
+  --panel:#192530;
+  --panel-deep:#151f28;
+  --heading:#f1f6fa;
+  --muted:#b9c9d5;
+  --line:#344753;
+  --mint:#9bead2;
+  --warm:#ffcf93;
+  --number:"Bahnschrift","Segoe UI",sans-serif;
+  --normal:"Microsoft YaHei","Segoe UI",sans-serif
+}
+* {
+  box-sizing:border-box
+}
+body {
+  margin:0;
+  background:var(--bg);
+  color:var(--heading);
+  font:13px/1.35 var(--normal)
+}
+main {
+  margin:auto;
+  max-width:448px;
+  border-top:3px solid var(--warm)
+}
+h1,h2,p {
+  margin:0
+}
+small {
+  font-size:11px
+}
+.mast {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  min-height:36px;
+  padding:0 14px
+}
+.mast strong {
+  font-size:14px;
+  letter-spacing:.2px
+}
+.mast small {
+  color:var(--muted)
+}
+.hero {
+  padding:10px 14px 11px;
+  background:linear-gradient(90deg,#0e1721f7,#121a2399 54%,#18212a29);
+  border-bottom:1px solid var(--line)
+}
+.hero h1 {
+  font-size:23px;
+  line-height:1.2;
+  font-weight:800
+}
+.hero h1 small {
+  font-weight:500;
+  color:#e8edf1;
+  margin-left:8px;
+  font-size:12px
+}
+.score {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:3px 0
+}
+.team {
+  text-align:center
+}
+.team strong {
+  display:block;
+  font:750 40px/.99 var(--number);
+  letter-spacing:-1px
+}
+.team small {
+  color:#eaf1f5
+}
+.score>strong {
+  color:var(--muted);
+  font:600 20px var(--number);
+  align-self:flex-start;
+  padding-top:7px
+}
+.result {
+  font-size:12px;
+  padding:2px 6px;
+  margin-left:4px;
+  border:1px solid #d7967c;
+  color:#ffd8c6;
+  background:#321e1c
+}
+.halves {
+  display:flex;
+  gap:14px;
+  margin-top:3px;
+  font-size:11px;
+  color:#e5edf3
+}
+.halves b {
+  font:650 13px var(--number);
+  color:#fff;
+  margin-left:4px
+}
+.section {
+  padding:0 13px
+}
+.section h2 {
+  font-size:15px;
+  padding:11px 0 6px
+}
+table {
+  width:100%;
+  table-layout:fixed;
+  border-collapse:collapse
+}
+.scoreboard tr {
+  background:#16212a;
+  border-bottom:1px solid var(--line)
+}
+.scoreboard thead tr {
+  color:var(--muted);
+  background:#22323d;
+  border-bottom-color:#49606d
+}
+.scoreboard thead th {
+  font-size:11px;
+  padding:5px 0;
+  font-weight:500
+}
+.scoreboard td {
+  font:600 13px var(--number);
+  text-align:center;
+  padding:5px 1px
+}
+.scoreboard tbody th {
+  text-align:left;
+  padding:5px
+}
+.scoreboard tr.featured {
+  background:#2e2c27;
+  border-left:2px solid var(--warm)
+}
+.featured .identity {
+  color:#ffe1b2
+}
+.identity {
+  display:flex;
+  align-items:center;
+  gap:5px;
+  min-width:0;
+  font-size:12px;
+  white-space:nowrap
+}
+.identity img {
+  width:22px;
+  height:22px;
+  object-fit:cover;
+  border-radius:4px
+}
+.identity span {
+  overflow:hidden;
+  text-overflow:ellipsis
+}
+.ladder {
+  margin-right:4px
+}
+.change {
+  font-size:11px
+}
+.negative {
+  color:#ffb5a4
+}
+.positive {
+  color:var(--mint)
+}
+.comment {
+  margin:8px 0 9px;
+  border-left:2px solid var(--warm);
+  padding:1px 0 1px 9px;
+  color:#eaf1f4;
+  font-size:12px;
+  line-height:1.4
+}
+.compare {
+  padding-top:2px;
+  border-top:1px solid var(--line)
+}
+.compare h2 {
+  display:inline-block;
+  padding:7px 0 4px
+}
+.compare .legend {
+  color:var(--muted);
+  font-size:10.5px;
+  padding-bottom:6px
+}
+.comparison {
+  text-align:center;
+  background:var(--panel-deep)
+}
+.comparison thead {
+  color:var(--mint);
+  background:#20313b;
+  font-size:11px
+}
+.comparison thead th {
+  height:22px;
+  font-weight:650
+}
+.comparison thead th:first-child {
+  text-align:left;
+  padding-left:5px;
+  color:var(--muted)
+}
+.comparison .radar-row td {
+  height:54px;
+  border-bottom:1px solid var(--line);
+  background:#182833
+}
+.comparison svg {
+  display:block;
+  width:100%;
+  max-width:61px;
+  margin:auto;
+  shape-rendering:geometricPrecision
+}
+.comparison .ring,.comparison .spoke {
+  fill:none;
+  stroke:#48616e;
+  stroke-width:.7
+}
+.comparison .shape {
+  fill:#a8e8d660;
+  stroke:#a2ead4;
+  stroke-width:1.5
+}
+.comparison circle {
+  fill:#c1f8e9
+}
+.comparison [data-metric] {
+  border-bottom:1px solid #2e404f
+}
+.comparison [data-metric]:nth-child(odd) {
+  background:#192731
+}
+.comparison [data-metric] th {
+  text-align:left;
+  padding:3px 0 3px 5px;
+  color:#c7d4df;
+  font-size:11px;
+  font-weight:500;
+  white-space:nowrap
+}
+.comparison .axis-dir {
+  display:inline-block;
+  width:10px;
+  font:10px var(--number);
+  color:#90c6be
+}
+.comparison [data-metric] td {
+  padding:3px 0;
+  font:600 12px var(--number)
+}
+.comparison [data-metric] td.top {
+  color:var(--mint)
+}
+footer {
+  display:flex;
+  justify-content:space-between;
+  color:var(--muted);
+  font-size:10px;
+  padding:9px 13px 10px
+}
+@media(max-width:345px) {
+  .section {
+    padding:0 9px
+  }
+  .scoreboard tbody th {
+    padding-inline:2px
+  }
+  .identity {
+    gap:4px
+  }
+  .scoreboard td {
+    font-size:12px
+  }
+  .comparison thead th {
+    font-size:10px
+  }
+}
+.hero {
+  position:relative;
+  isolation:isolate;
+  background:#172934
+}
+.hero .cover {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  object-position:center 57%;
+  z-index:-2
+}
+.hero::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:linear-gradient(90deg,#101b26ed,#101b268a 62%,transparent);
+  z-index:-1
+}
+.face {
+  position:relative;
+  display:inline-grid;
+  place-items:center;
+  flex:none;
+  overflow:hidden;
+  width:22px;
+  height:22px;
+  background:#324750;
+  color:#c5eedf;
+  border-radius:4px;
+  vertical-align:middle
+}
+.face img {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  object-fit:cover
+}
+.identity {
+  white-space:normal
+}
+.identity span {
+  overflow-wrap:anywhere
+}
+.holder {
+  display:inline-flex;
+  align-items:center;
+  gap:5px
+}
+.exchange {
+  padding:6px 0;
+  border-bottom:1px solid var(--line)
+}
+.exchange b {
+  color:var(--warm)
+}
+.comparison th {
+  overflow-wrap:anywhere
+}
+.scoreboard td {
+  overflow-wrap:anywhere
+}
+.tags {
+  color:var(--warm);
+  font-size:10px
+}
+</style><main id="match-card"><header class="mast"><strong>$title</strong><small>$platform</small></header>
+$content
+</main></html>

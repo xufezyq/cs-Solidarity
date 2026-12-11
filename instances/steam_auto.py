@@ -5,6 +5,9 @@ import json
 import asyncio
 import re
 import threading
+from uuid import uuid4
+from instances import cs2_match_report as reports
+from utils.steam_report_image import avatar, render_png
 import html
 from datetime import datetime
 from typing import Any, Dict
@@ -131,6 +134,8 @@ class SteamAuto(BaseInstance):
             self.wechat_groups = ['【CS】团结友爱']
         
         # 配置监听的好友列表
+        self.friend_profiles = {str(f["steamid"]): f for f in (monitored_friends or [])
+                                if isinstance(f, dict) and f.get("steamid")}
         self.monitored_friends = set()
         self.friend_pw_nickname_map = {}  # 映射 steamid 到 pw_nickname
         self.enable_all_friends = enable_all_friends
@@ -476,6 +481,9 @@ class SteamAuto(BaseInstance):
             except Exception as e:
                 log.info(f"[{datetime.now()}] 发送文件到 {group} 失败: {e}")
 
+        self.cleanup_sent_file(file_path)
+
+    def cleanup_sent_file(self, file_path):
         try:
             path_obj = Path(file_path)
             daily_stats_dir = Path(self.data_path).parent / "generated" / "daily_stats"
@@ -822,6 +830,33 @@ class SteamAuto(BaseInstance):
 
         return translated_title, ''.join(translated_segments).strip(), True
 
+    def _avatar_url(self, sid, platform="steam"):
+        profile = self.friend_profiles.get(str(sid), {})
+        history = {"pw": self.friend_pw_history_stats, "official": self.friend_official_history_stats,
+                   "5e": self.friend_5e_history_stats}.get(platform, {})
+        return (history.get(sid, {}).get("avatar")
+                or (profile.get("fivee_avatar") if platform == "5e" else None)
+                or self.friend_game_status.get(sid, {}).get("avatar") or profile.get("avatar") or "")
+
+    def _daily_avatar(self, sid, nickname, platform):
+        return avatar(nickname, self._avatar_url(sid, platform), self._avatar_url(sid))
+
+    def _match_cards(self, platform, reporter, entries, messages):
+        matches = reports.collect_matches(platform, entries, self._avatar_url)
+        output = []
+        for mid, match in matches.items():
+            try:
+                if not reports.archive_match(self.data_path, match):
+                    continue
+            except Exception:
+                log.exception("保存逐场明细失败")
+            fallback = reporter.match_messages[mid]
+            output.append(reports.Card(match, fallback))
+        # 晋级等独立通知保留在对应平台战报之后。
+        originals = set(reporter.match_messages.values())
+        output.extend(msg for msg in messages if msg not in originals)
+        return output
+
     async def _fetch_pw_stats_async(self, steam_ids):
         """异步获取完美平台战绩（委托给 PwStatsReporter）"""
         if not self.pw_api:
@@ -845,6 +880,7 @@ class SteamAuto(BaseInstance):
             log.info(f"[{datetime.now()}] 记录好友对局失败: {e}")
 
         # 检查排行榜变化并记录通知
+        previous_board = self.friend_pw_leaderboard.copy()
         record_notifications = []
         try:
             record_notifications = self.check_and_report_records()
@@ -863,15 +899,13 @@ class SteamAuto(BaseInstance):
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存完美平台昵称失败: {e}")
 
-        # 如果有记录刷新通知，附加到最后一条战报后面
-        if record_notifications and messages:
-            record_msg = "🏆 记录刷新！\n" + "\n".join(record_notifications)
-            messages[-1] = messages[-1] + "\n" + record_msg
-        elif record_notifications:
-            record_msg = "🏆 记录刷新！\n" + "\n".join(record_notifications)
-            messages.append(record_msg)
-
-        return messages
+        output = self._match_cards("pw", reporter, processed_matches, messages)
+        if record_notifications:
+            changes = [(key, label, previous_board.get(key), self.friend_pw_leaderboard[key])
+                       for key, label, _, _, _ in self.LEADERBOARD_CATEGORIES
+                       if key in self.friend_pw_leaderboard and previous_board.get(key) != self.friend_pw_leaderboard[key]]
+            reports.attach_records(output, processed_matches, changes, record_notifications, self._avatar_url)
+        return output
 
     async def _fetch_5e_stats_async(self, steam_ids):
         """异步获取 5E 战绩。"""
@@ -904,7 +938,7 @@ class SteamAuto(BaseInstance):
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存 5E 历史战绩统计失败: {e}")
 
-        return messages
+        return self._match_cards("5e", reporter, processed_matches, messages)
 
     async def _fetch_official_stats_async(self, steam_ids):
         """异步获取官匹战绩（复用完美世界 API，dataSource=1）"""
@@ -932,7 +966,7 @@ class SteamAuto(BaseInstance):
         except Exception as e:
             log.info(f"[{datetime.now()}] 保存官匹历史战绩统计失败: {e}")
 
-        return messages
+        return self._match_cards("official", reporter, processed_matches, messages)
 
     def monitored_friends_detail(self):
         """Return monitored friends with metadata from the data file."""
@@ -1181,25 +1215,33 @@ class SteamAuto(BaseInstance):
                     return
             except (ImportError, AttributeError):
                 pass
-            combined = "\n".join(messages)
-            # 微信单条消息建议不超过 2000 字符，超过则分批发送
-            max_len = 1800
-            if len(combined) <= max_len:
-                self.send_message(combined)
-            else:
-                # 按消息拆分发送
-                batch = ""
-                for msg in messages:
-                    if len(batch) + len(msg) + 1 > max_len and batch:
-                        self.send_message(batch)
-                        batch = msg
-                    else:
-                        batch = batch + "\n" + msg if batch else msg
-                if batch:
-                    self.send_message(batch)
+            self._send_status_outputs(messages)
 
         # 保存好友状态到配置文件，供 Web 面板读取
         self.save_friend_status()
+
+    def _send_status_outputs(self, messages):
+        batch = ""
+        for item in messages:
+            if isinstance(item, reports.Card):
+                if batch:
+                    self.send_message(batch)
+                    batch = ""
+                out = Path(self.data_path).parent / "generated" / "daily_stats" / f"match_{uuid4().hex}.png"
+                try:
+                    self.send_file(render_png(reports.card_html(item), out, "#match-card", 448))
+                except Exception:
+                    out.unlink(missing_ok=True)
+                    log.exception("赛后图片生成或入队失败，回退原文")
+                    self.send_message(item.fallback)
+            else:
+                if batch and len(batch) + len(item) + 1 > 1800:
+                    self.send_message(batch)
+                    batch = ""
+                batch = batch + "\n" + item if batch else item
+        if batch:
+            self.send_message(batch)
+
 
     def _move_teamspeak_home_for_game_start(self, game_start_messages, current_time=None, service=None):
         """Move KTV点歌姬 home when any monitored friend starts a game.
@@ -1320,16 +1362,16 @@ class SteamAuto(BaseInstance):
             total_time = sum(games.values()) if games else 0
             if total_time <= 0:
                 continue
-            players.append((total_time, friend_data.get('nickname', '未知昵称'), games))
+            players.append((total_time, friend_data.get('nickname', '未知昵称'), games, steam_id))
 
         if not players:
             return None
 
         players.sort(key=lambda x: x[0], reverse=True)
-        max_total = max(total for total, _, _ in players) or 1
+        max_total = max(row[0] for row in players) or 1
         cards = []
 
-        for total_time, nickname, games in players:
+        for total_time, nickname, games, steam_id in players:
             nickname_html = html.escape(nickname)
             total_html = html.escape(self.format_duration(total_time))
             game_rows = []
@@ -1347,7 +1389,7 @@ class SteamAuto(BaseInstance):
 
             cards.append(f"""<article class="game-player">
   <div class="player-head">
-    <div class="avatar-token">{html.escape(nickname[:1] or '?')}</div>
+    <div class="avatar-token">{avatar(nickname, self._avatar_url(steam_id))}</div>
     <div>
       <div class="player-name">{nickname_html}</div>
       <div class="player-sub">今日总计 {total_html}</div>
@@ -1912,6 +1954,7 @@ class SteamAuto(BaseInstance):
             rows.append({
                 **category,
                 'nickname': nick,
+                'steamid': best_sid,
                 'value': val_str,
             })
 
@@ -1971,7 +2014,7 @@ class SteamAuto(BaseInstance):
             cards.append(f"""<article class="pw-player">
   <div class="pw-top">
     <div>
-      <div class="player-name">{nickname}</div>
+      <div class="player-name">{self._daily_avatar(steam_id, html.unescape(nickname), "pw")}<span class="daily-name">{nickname}</span></div>
       <div class="player-sub">{match_count} 场对局</div>
     </div>
     <div class="win-pill {tone}">{win_rate:.0f}%</div>
@@ -2045,7 +2088,7 @@ class SteamAuto(BaseInstance):
             reverse=True,
         )
 
-        for _, stats in sorted_friends:
+        for steam_id, stats in sorted_friends:
             match_count = stats.get('match_count', 0)
             if match_count == 0:
                 continue
@@ -2073,7 +2116,7 @@ class SteamAuto(BaseInstance):
             cards.append(f"""<article class="pw-player">
   <div class="pw-top">
     <div>
-      <div class="player-name">{nickname}</div>
+      <div class="player-name">{self._daily_avatar(steam_id, html.unescape(nickname), "5e")}<span class="daily-name">{nickname}</span></div>
       <div class="player-sub">{match_count} 场对局</div>
     </div>
     <div class="win-pill {tone}">{win_rate:.0f}%</div>
@@ -2143,7 +2186,7 @@ class SteamAuto(BaseInstance):
             reverse=True,
         )
 
-        for _, stats in sorted_friends:
+        for steam_id, stats in sorted_friends:
             match_count = stats.get('match_count', 0)
             if match_count == 0:
                 continue
@@ -2171,7 +2214,7 @@ class SteamAuto(BaseInstance):
             cards.append(f"""<article class="pw-player">
   <div class="pw-top">
     <div>
-      <div class="player-name">{nickname}</div>
+      <div class="player-name">{self._daily_avatar(steam_id, html.unescape(nickname), "official")}<span class="daily-name">{nickname}</span></div>
       <div class="player-sub">{match_count} 场对局</div>
     </div>
     <div class="win-pill {tone}">{win_rate:.0f}%</div>
@@ -2207,7 +2250,7 @@ class SteamAuto(BaseInstance):
   <div class="metric-main">
     <div class="metric-line">
       <span class="metric-name">{name}</span>
-      <span class="metric-holder">{nick}</span>
+      <span class="metric-holder">{avatar(row['nickname'], history_stats_data[row['steamid']].get('avatar'), self._avatar_url(row['steamid']))}<span class="daily-name">{nick}</span></span>
     </div>
   </div>
   <div class="metric-value"><span>{value}</span>{unit}</div>
@@ -2228,8 +2271,6 @@ class SteamAuto(BaseInstance):
 
     def render_combined_daily_stats_image(self, sections: list, prefix: str = "daily_report") -> str:
         """将多个每日统计区块渲染为一张 PNG，返回图片路径。"""
-        from playwright.sync_api import sync_playwright
-
         valid_sections = [
             section for section in sections
             if section.get('body') or section.get('body_html')
@@ -2240,49 +2281,12 @@ class SteamAuto(BaseInstance):
         out_dir = Path(self.data_path).parent / "generated" / "daily_stats"
         out_dir.mkdir(parents=True, exist_ok=True)
         safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "daily_stats"
-        out_path = out_dir / f"{safe_prefix}.png"
-
-        for old_path in out_dir.glob(f"{safe_prefix}*.png"):
-            if old_path != out_path:
-                try:
-                    old_path.unlink()
-                except Exception as e:
-                    log.debug(f"[{datetime.now()}] 清理旧日报图片失败: {old_path} {e}")
+        out_path = out_dir / f"{safe_prefix}_{uuid4().hex}.png"
 
         report_title = f"每日统计日报 {datetime.now().strftime('%Y-%m-%d')}"
         html_content = self._build_daily_stats_html(report_title, valid_sections)
 
-        errors = []
-        with sync_playwright() as playwright:
-            browser = None
-            launch_options = [
-                {"channel": "msedge", "headless": True},
-                {"channel": "chrome", "headless": True},
-                {"headless": True},
-            ]
-            for options in launch_options:
-                try:
-                    browser = playwright.chromium.launch(**options)
-                    break
-                except Exception as e:
-                    label = options.get("channel", "bundled chromium")
-                    errors.append(f"{label}: {e}")
-            if not browser:
-                raise RuntimeError("Playwright 浏览器启动失败；" + " | ".join(errors))
-
-            try:
-                page = browser.new_page(
-                    viewport={"width": 900, "height": 1200},
-                    device_scale_factor=2,
-                )
-                page.set_content(html_content, wait_until="domcontentloaded")
-                card = page.locator("#daily-card")
-                card.wait_for(state="visible", timeout=5000)
-                card.screenshot(path=str(out_path), omit_background=False)
-            finally:
-                browser.close()
-
-        return str(out_path)
+        return render_png(html_content, out_path, "#daily-card", 900)
 
     def render_daily_stats_image(self, message: str, prefix: str) -> str:
         """兼容旧调用：单个统计区块也走合并模板。"""

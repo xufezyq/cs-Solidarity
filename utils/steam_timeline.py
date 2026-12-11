@@ -216,13 +216,20 @@ class SteamTimelineRecorder:
         platform_label: str = "完美",
         timestamp: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """记录一场多人对局。match_id 已存在则跳过（去重）。players 是 dict 列表。"""
+        """记录一场多人对局。同平台同场补入晚到好友。players 是 dict 列表。"""
         if not match_id or not players:
             return None
         with _timeline_lock:
             state = _load_state(self.data_path)
-            if any(r.get("match_id") == match_id and r.get("kind") == "match" for r in state["play_records"]):
-                return None
+            for record in state["play_records"]:
+                if (record.get("kind") == "match" and record.get("platform", "pw") == platform
+                        and record.get("match_id") == match_id):
+                    known = {str(p["steamid"]) for p in record["players"] if p.get("steamid")}
+                    additions = [p for p in players if p.get("steamid") and str(p["steamid"]) not in known]
+                    if additions:
+                        record["players"].extend(additions)
+                        _save_state(self.data_path, state)
+                    return None
             ts, ts_iso = _resolve_timestamp(timestamp)
             event = {
                 "id": uuid.uuid4().hex,

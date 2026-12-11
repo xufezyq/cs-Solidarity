@@ -17,6 +17,11 @@
 - [CS2 视频插件](../Plugins/CS2Video/README.md)。
 - [灾害预警插件](../Plugins/disaster_warning/README.md)。
 
+## 功能讨论稿
+
+- [群消息改版设计](mono-group-message-revision-scope.md)（改旧与新增清单、数据保存范围、候选玩法、实图对照与发送时机）。
+- [前期讨论与其他栏目候选](mono-group-message-proposal.md)（数据依据和实施入口）。
+
 ## 远程管理 Agent 与 Web 面板
 
 这里的 Agent 指 `agent/client.py` 运行的项目服务，与 Codex 等编码 Agent 区分。

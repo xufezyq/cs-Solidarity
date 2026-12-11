@@ -257,6 +257,13 @@ def process_send_file(name, file_path, orig_file_senders):
         return False
 
 
+def _discard_queued_file(name, file_path, senders):
+    sender = (senders or {}).get(name)
+    cleanup = getattr(getattr(sender, "__self__", None), "cleanup_sent_file", None)
+    if cleanup:
+        cleanup(file_path)
+
+
 def process_all_pending_messages(msg_queue, orig_senders, orig_file_senders=None, instances=None):
     """一次性处理队列中所有待发送消息，然后切回文件传输助手并最小化
 
@@ -277,6 +284,8 @@ def process_all_pending_messages(msg_queue, orig_senders, orig_file_senders=None
                 name, send_type, message = item
             if is_maintenance_time():
                 info("维护时段，跳过发送")
+                if send_type == "file":
+                    _discard_queued_file(name, message, orig_file_senders)
                 msg_queue.task_done()
                 continue
             # 首次需要真正发送时才恢复窗口（web-only 消息不弹窗）
@@ -288,6 +297,8 @@ def process_all_pending_messages(msg_queue, orig_senders, orig_file_senders=None
                 window_restored = True
             if send_type == "file":
                 did_send = process_send_file(name, message, orig_file_senders or {})
+                if not did_send:
+                    _discard_queued_file(name, message, orig_file_senders)
             else:
                 did_send = process_send_message(name, message, orig_senders, instances)
             if did_send:

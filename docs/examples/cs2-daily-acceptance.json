@@ -1,0 +1,244 @@
+{
+  "purpose": "日报全栏目离线验收。各组数据保持实际口径与日期。下列 inputs 的键对应 SteamAuto 的同名内存字段，ID 仅作匿名关联。",
+  "source_scopes": {
+    "friend_daily_stats": "截至 2026-12-11 的近两周，GetRecentlyPlayedGames.playtime_2weeks（分钟转秒），用于检验时长版式。真实日报使用当天 Steam 启停累计。",
+    "friend_pw_daily_stats": "2026-04-11，仓库完美列表与十人详情，五位好友共一场，使用现有 Reporter 汇总。",
+    "friend_5e_daily_stats": "2025-12-28，5E 选手的对局列表及同一场详情，使用现有 Reporter 汇总。",
+    "friend_official_daily_stats": "2026-11-22，官匹 dataSource=1，同场详情补齐列表未提供的 rws、kast 后使用现有 Reporter 汇总。",
+    "friend_pw_history_stats": "以同一场完美比赛从空历史起算，保留完整六类高低值。"
+  },
+  "inputs": {
+    "friend_daily_stats": {
+      "preview_1": {
+        "nickname": "Steam 玩家 A",
+        "games": {
+          "Wallpaper Engine": 5040,
+          "Phantom Blade Zero": 2040
+        }
+      },
+      "preview_2": {
+        "nickname": "Steam 玩家 B",
+        "games": {
+          "Counter-Strike 2": 58500,
+          "Battlefield™ V": 16800
+        }
+      }
+    },
+    "friend_pw_daily_stats": {
+      "pw-1": {
+        "pw_nickname": "琳涛他爸",
+        "matches": [
+          "pw-sample-1"
+        ],
+        "wins": 0,
+        "losses": 1,
+        "draws": 0,
+        "total_score_change": -17,
+        "total_stars_change": 0,
+        "total_kills": 18,
+        "total_deaths": 15,
+        "total_assists": 1,
+        "total_rating": 1.36,
+        "total_pw_rating": 1.36,
+        "total_we": 9.1,
+        "match_count": 1
+      },
+      "pw-2": {
+        "pw_nickname": "皮能侠",
+        "matches": [
+          "pw-sample-1"
+        ],
+        "wins": 0,
+        "losses": 1,
+        "draws": 0,
+        "total_score_change": -27,
+        "total_stars_change": 0,
+        "total_kills": 10,
+        "total_deaths": 15,
+        "total_assists": 8,
+        "total_rating": 0.72,
+        "total_pw_rating": 1.06,
+        "total_we": 7.4,
+        "match_count": 1
+      },
+      "pw-3": {
+        "pw_nickname": "你等等",
+        "matches": [
+          "pw-sample-1"
+        ],
+        "wins": 0,
+        "losses": 1,
+        "draws": 0,
+        "total_score_change": -29,
+        "total_stars_change": 0,
+        "total_kills": 11,
+        "total_deaths": 16,
+        "total_assists": 7,
+        "total_rating": 0.69,
+        "total_pw_rating": 1.05,
+        "total_we": 6.1,
+        "match_count": 1
+      },
+      "pw-4": {
+        "pw_nickname": "皮剑侠",
+        "matches": [
+          "pw-sample-1"
+        ],
+        "wins": 0,
+        "losses": 1,
+        "draws": 0,
+        "total_score_change": -31,
+        "total_stars_change": 0,
+        "total_kills": 8,
+        "total_deaths": 17,
+        "total_assists": 3,
+        "total_rating": 0.43,
+        "total_pw_rating": 0.8,
+        "total_we": 4.3,
+        "match_count": 1
+      },
+      "pw-5": {
+        "pw_nickname": "Oopz",
+        "matches": [
+          "pw-sample-1"
+        ],
+        "wins": 0,
+        "losses": 1,
+        "draws": 0,
+        "total_score_change": -36,
+        "total_stars_change": 0,
+        "total_kills": 6,
+        "total_deaths": 15,
+        "total_assists": 4,
+        "total_rating": 0.43,
+        "total_pw_rating": 0.59,
+        "total_we": 3.9,
+        "match_count": 1
+      }
+    },
+    "friend_5e_daily_stats": {
+      "5e-replay-player": {
+        "fivee_nickname": "5E 选手样本",
+        "matches": [
+          "5e-replay-1"
+        ],
+        "wins": 0,
+        "losses": 0,
+        "draws": 1,
+        "total_elo_change": 0.0,
+        "total_kills": 16,
+        "total_deaths": 19,
+        "total_assists": 10,
+        "total_rating": 0.87,
+        "total_rws": 10.51,
+        "total_adr": 75.75,
+        "match_count": 1
+      }
+    },
+    "friend_official_daily_stats": {
+      "official-1": {
+        "official_nickname": "官匹选手样本",
+        "matches": [
+          "官匹样例1"
+        ],
+        "wins": 0,
+        "losses": 1,
+        "draws": 0,
+        "total_kills": 6,
+        "total_deaths": 13,
+        "total_assists": 2,
+        "total_rating": 0.47,
+        "total_rws": 0.0,
+        "total_kast": 46.2,
+        "match_count": 1
+      }
+    },
+    "friend_pw_history_stats": {
+      "pw-1": {
+        "pw_nickname": "琳涛他爸",
+        "avatar": "",
+        "last_match_id": "pw-sample-1",
+        "max_kills": 18,
+        "min_kills": 18,
+        "max_deaths": 15,
+        "min_deaths": 15,
+        "max_rating": 1.36,
+        "min_rating": 1.36,
+        "max_pw_rating": 1.36,
+        "min_pw_rating": 1.36,
+        "max_we": 9.1,
+        "min_we": 9.1,
+        "max_score": 2353,
+        "min_score": 2353
+      },
+      "pw-2": {
+        "pw_nickname": "皮能侠",
+        "avatar": "",
+        "last_match_id": "pw-sample-1",
+        "max_kills": 10,
+        "min_kills": 10,
+        "max_deaths": 15,
+        "min_deaths": 15,
+        "max_rating": 0.72,
+        "min_rating": 0.72,
+        "max_pw_rating": 1.06,
+        "min_pw_rating": 1.06,
+        "max_we": 7.4,
+        "min_we": 7.4,
+        "max_score": 2159,
+        "min_score": 2159
+      },
+      "pw-3": {
+        "pw_nickname": "你等等",
+        "avatar": "",
+        "last_match_id": "pw-sample-1",
+        "max_kills": 11,
+        "min_kills": 11,
+        "max_deaths": 16,
+        "min_deaths": 16,
+        "max_rating": 0.69,
+        "min_rating": 0.69,
+        "max_pw_rating": 1.05,
+        "min_pw_rating": 1.05,
+        "max_we": 6.1,
+        "min_we": 6.1,
+        "max_score": 2100,
+        "min_score": 2100
+      },
+      "pw-4": {
+        "pw_nickname": "皮剑侠",
+        "avatar": "",
+        "last_match_id": "pw-sample-1",
+        "max_kills": 8,
+        "min_kills": 8,
+        "max_deaths": 17,
+        "min_deaths": 17,
+        "max_rating": 0.43,
+        "min_rating": 0.43,
+        "max_pw_rating": 0.8,
+        "min_pw_rating": 0.8,
+        "max_we": 4.3,
+        "min_we": 4.3,
+        "max_score": 2002,
+        "min_score": 2002
+      },
+      "pw-5": {
+        "pw_nickname": "Oopz",
+        "avatar": "",
+        "last_match_id": "pw-sample-1",
+        "max_kills": 6,
+        "min_kills": 6,
+        "max_deaths": 15,
+        "min_deaths": 15,
+        "max_rating": 0.43,
+        "min_rating": 0.43,
+        "max_pw_rating": 0.59,
+        "min_pw_rating": 0.59,
+        "max_we": 3.9,
+        "min_we": 3.9,
+        "max_score": 2112,
+        "min_score": 2112
+      }
+    }
+  }
+}

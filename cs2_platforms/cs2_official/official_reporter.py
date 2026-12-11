@@ -11,6 +11,7 @@
 import asyncio
 import re
 from datetime import datetime
+from cs2_platforms.match_facts import attach_detail
 
 
 class OfficialStatsReporter:
@@ -41,6 +42,7 @@ class OfficialStatsReporter:
         self.friend_official_history_stats = friend_official_history_stats
         self.friend_official_daily_stats = friend_official_daily_stats
         self.log = log
+        self.match_messages = {}
         self.monitored_friend_ids = {str(x) for x in (monitored_friend_ids or [])}
 
     @staticmethod
@@ -208,6 +210,12 @@ class OfficialStatsReporter:
                                 gdata['_prev_rating'] = prev_match.get('rating', 0.0) if prev_match else 0.0
                                 break
 
+                attach_detail(match_groups[match_id], base, detail['players'], perfect_world=False)
+                for _, data in match_groups[match_id]:
+                    facts = data["_report_detail"]
+                    for key in ("team", "kill", "death", "assist", "rating", "rws", "kast"):
+                        if data.get(key) is None and facts.get(key) is not None:
+                            data[key] = facts[key]
                 monitored_player_ids = {str(data.get('playerId', '')) for _, data in match_groups[match_id] if data.get('playerId')}
 
                 nick_map = {}
@@ -514,6 +522,7 @@ class OfficialStatsReporter:
                 if stat_parts:
                     msg += "  " + " | ".join(stat_parts) + "\n"
 
+            self.match_messages[str(match_id)] = msg
             messages.append(msg)
 
         return messages

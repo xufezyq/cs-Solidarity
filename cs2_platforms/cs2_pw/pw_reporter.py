@@ -5,6 +5,7 @@
 import asyncio
 import re
 from datetime import datetime
+from cs2_platforms.match_facts import attach_detail
 
 
 class PwStatsReporter:
@@ -47,6 +48,7 @@ class PwStatsReporter:
         self.friend_pw_history_stats = friend_pw_history_stats
         self.friend_pw_daily_stats = friend_pw_daily_stats
         self.log = log
+        self.match_messages = {}
         self.monitored_friend_ids = {str(x) for x in (monitored_friend_ids or [])}
 
     @staticmethod
@@ -220,6 +222,7 @@ class PwStatsReporter:
                         'score2': match_groups[match_id][0][1].get('score2'),
                         'winTeam': match_groups[match_id][0][1].get('winTeam'),
                         'playerId': pid,
+                        '_report_missing': [k for k in ('kill', 'death', 'assist', 'rating', 'pwRating', 'we', 'pvpScore', 'pvpScoreChange', 'pvpStars') if player.get(k) is None],
                         'kill': player.get('kill', 0),
                         'death': player.get('death', 0),
                         'assist': player.get('assist', 0),
@@ -259,6 +262,7 @@ class PwStatsReporter:
                                 break
 
                 # 5. 重新构建监控好友的 playerId 集合（包含新发现的好友）
+                attach_detail(match_groups[match_id], base, detail['players'], perfect_world=True)
                 monitored_player_ids = {str(data.get('playerId', '')) for _, data in match_groups[match_id] if data.get('playerId')}
 
                 # 6. 提取好友相关数据（仅监控好友）
@@ -314,6 +318,8 @@ class PwStatsReporter:
                                 'mvp_nickname': mvp_info.get('nickName', ''),
                                 'statsList': mvp_info.get('statsList', []),
                             }
+                            for _, data in match_groups[match_id]:
+                                data["_report_mvp"] = match_mvp_info[match_id]
                     except Exception as e:
                         self.log(f"[{datetime.now()}] 获取MVP信息失败 ({match_id}): {e}")
 
@@ -672,6 +678,7 @@ class PwStatsReporter:
                 if score_parts:
                     msg += "  " + " | ".join(score_parts) + "\n"
 
+            self.match_messages[str(match_id)] = msg
             messages.append(msg)
 
         return messages

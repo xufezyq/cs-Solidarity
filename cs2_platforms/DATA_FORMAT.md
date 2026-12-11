@@ -6,10 +6,17 @@
 |------|----------|--------|
 | 好友列表 + 三个平台历史极值 + 排行榜 | `instconfig/steam_data.json` | 是 |
 | 时间轴事件（对局记录、极值变化、游戏开始/结束） | `instconfig/steam_timeline.json` | 是 |
+| 新收录的逐场明细（按平台和比赛 ID 合并） | `instconfig/cs2_matches.sqlite3` | 是，独立于时间轴条数上限 |
 | 每日统计（daily_stats） | 仅内存 | 否，23:55 发送后清空 |
 | 赛季归档 | `instconfig/steam_data_archives/season_YYYYMMDD_HHMMSS.json` | 手动归档时 |
 
 ---
+
+### 逐场明细
+
+`matches` 表的主键为 `(platform, match_id)`，`facts` 为 JSON。每场保留平台返回的地图、比分、实际结束时间和时长；两侧比分齐全时也保留回合数。好友以 Steam ID 为键，保存队伍、胜平负及该平台已获取的个人指标。完美详情另存六维原值和可确定的十人参照值。字段随已获取数据而异。同场晚到的好友补入原记录，Web 的滚动时间轴也会补入该好友。
+
+从升级后新处理的比赛开始积累。原有个人极值、每日内存统计、限长时间轴和手动赛季归档各自沿用原用途。赛季清理保留逐场明细。素材缓存在 `instconfig/generated/cs2_art/`，生成的群图经主线程消费后清理。
 
 ## 一、steam_data.json
 

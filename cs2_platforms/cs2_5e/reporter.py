@@ -58,6 +58,7 @@ class FiveEStatsReporter:
         self.friend_5e_history_stats = friend_5e_history_stats
         self.friend_5e_daily_stats = friend_5e_daily_stats
         self.log = log
+        self.match_messages = {}
         self.resolved_friend_updates: Dict[str, Dict[str, str]] = {}
 
     async def fetch_and_report(self, steam_ids: list) -> Tuple[List[str], list]:
@@ -141,6 +142,13 @@ class FiveEStatsReporter:
         steam = user_data.get("steam") or {}
         level_info = player.get("level_info") or {}
         return {
+            "missing": [field for raw_key, field in (
+                ("kill", "kill"), ("death", "death"), ("assist", "assist"), ("rating", "rating"),
+                ("rws", "rws"), ("adr", "adr"), ("first_kill", "firstKill"), ("awp_kill", "awpKill"),
+                ("kill_3", "kill3"), ("kill_4", "kill4"), ("kill_5", "kill5"))
+                if fight.get(raw_key) in (None, "")]
+                + (["elo"] if any(level_info.get(k) in (None, "") for k in ("origin_elo", "change_elo")) else [])
+                + (["eloChange"] if level_info.get("change_elo") in (None, "") else []),
             "steam_id": str(steam.get("steamId", "")),
             "uuid": str(user_data.get("uuid", "")),
             "nickname": str(user_data.get("username", "")),
@@ -224,6 +232,8 @@ class FiveEStatsReporter:
 
                 enriched = dict(data)
                 enriched.update({
+                    "_report_missing": detail_player["missing"],
+                    "mapEn": main.get("map_name") or data.get("map_name"),
                     "matchId": match_id,
                     "match_id": match_id,
                     "team": _to_int(detail_player.get("team")),
@@ -398,6 +408,7 @@ class FiveEStatsReporter:
                 if data.get("elo"):
                     msg += f"  ELO:{_fmt_num(_to_float(data.get('elo')))} ({score_sign}{_fmt_num(elo_change)})\n"
 
+            self.match_messages[str(match_id)] = msg.rstrip()
             messages.append(msg.rstrip())
 
         return messages

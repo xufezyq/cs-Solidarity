@@ -61,6 +61,8 @@ web/backups/
 instconfig/chat_history.json
 instconfig/steam_data.json
 instconfig/steam_timeline.json
+instconfig/cs2_matches.sqlite3*
+instconfig/generated/
 instconfig/steam_data_archives
 instconfig/teamspeak3_state.json
 data/cs2-video/
@@ -70,6 +72,7 @@ data/cs2-video/
 tests/*
 !tests/test_cs2_video.py
 !tests/test_cs2_news_updates.py
+!tests/test_cs2_match_reports.py
 
 # KouriChat 配置文件
 KouriChat/data/config/
