@@ -83,19 +83,21 @@ class ReportPipeline(unittest.TestCase):
 
     def test_file_rejected_by_wx_keeps_messages_received_during_attempt(self):
         wx = Mock()
-        wx.ChatWith.return_value = "A"
+        target = Mock()
         wx.GetAllNewMessage.return_value = {}
         previous = SimpleNamespace(id="old", sender="user", type="friend", content="old")
         arrived = SimpleNamespace(id="new", sender="user", type="friend", content="new")
-        wx.GetAllMessage.side_effect = [[previous], [previous, arrived]]
-        wx.SendFiles.return_value = False
+        target.messages.side_effect = [[previous], [previous, arrived]]
+        target.send_file.return_value = False
         state = SimpleNamespace(_send_lock=threading.Lock(), _sending_count=0)
         with (patch.object(wechat_instance, "_get_main", return_value=state),
               patch.object(wechat_instance, "get_wechat", return_value=wx),
+              patch.object(wechat_instance, "SendTarget", return_value=target),
               patch.object(wechat_instance, "_seen_msg_ids", {}),
               patch.object(wechat_instance, "human_delay"), patch.object(wechat_instance, "human_action_delay"),
               self.assertRaises(wechat_instance.FileSendError) as error):
             wechat_instance.send_file("test.png", "A")
+        target.send_file.assert_called_once_with("test.png")
         self.assertEqual(error.exception.caught, [arrived])
         self.assertEqual(state._sending_count, 0)
 

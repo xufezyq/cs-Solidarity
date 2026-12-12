@@ -10,6 +10,7 @@ from datetime import datetime
 import win32api
 from collections import OrderedDict
 from wxauto import WeChat
+from .wechat_target import SendTarget
 from utils.human_sim import human_delay, human_action_delay
 
 # 隐藏 uiautomation 和 pywinauto 的 DEBUG 日志，避免输出大量 Release 信息
@@ -138,7 +139,7 @@ def _capture_before_send(wx, group):
         unread = _scan_unread(wx) or {}
     except Exception as exc:
         log.debug(f"预捕获失败（非致命）: {exc}")
-        return []
+        unread = {}
     if getattr(_get_main(), 'ENABLE_RECEIVE', False):
         for chat, messages in unread.items():
             if chat != group and messages:
@@ -508,205 +509,6 @@ def _patch_wxauto_human_behavior():
         return False
 
 
-def send_message(message, group, at=None, at_all=False):
-    """发送消息并捕获发送期间的新消息（带人类行为模拟）
-
-    Args:
-        message: 消息内容（str 或 dict）
-        group: 目标聊天名称
-        at: 需要@的人的列表（list of str），在群聊内生效
-        at_all: 是否@所有人（bool），在群聊内生效
-
-    流程：
-    1. 【关键】ChatWith 之前，先从侧边栏读取目标聊天的未读消息
-       → ChatWith 会清掉未读状态，必须在之前捕获
-    2. ChatWith 切换到目标聊天
-    3. 发送消息
-    4. 再次读取，捕获发送期间到达的新消息
-    5. 合并预捕获 + 发送期间捕获的消息
-    """
-    # 调试拦截：打印到日志而非发送到微信
-    if getattr(_get_main(), 'MOCK_SEND', False):
-        log.info(f"[MOCK→{group}]: {message}")
-        return []
-
-    # 设置全局标志，确保整个发送过程期间主循环不会最小化窗口
-    with _get_main()._send_lock:
-        _get_main()._sending_count += 1
-        _get_main()._is_sending = True
-        _get_main()._last_send_time = time.time()
-    
-    try:
-        wx = get_wechat()
-        human_action_delay()
-
-        # ── 互斥锁：确保 ChatWith+SendMsg 不会被其他线程（如 KoriChat Timer）打断 ──
-        # 没有这个锁，后台 Timer 和主线程可能同时执行 ChatWith，导致窗口来回切换，
-        # 消息发送到错误的聊天（如文件传输助手）。
-        with _send_op_lock:
-            # ── 第一步：ChatWith 之前预捕获未读消息 ──
-            # ChatWith 会清掉该聊天的未读状态（闪烁消失），
-            # 如果等到 ChatWith 之后再读，GetAllNewMessage 就拿不到了。
-            pre_caught = _capture_before_send(wx, group)
-
-            # ── 第二步：切换到目标聊天 ──
-            try:
-                wx.ChatWith(group)
-                human_delay(400, 900)
-            except Exception as e:
-                log.error(f"打开聊天 {group} 失败: {e}")
-                # 即使切换失败，预捕获的消息也要返回，但仍需过滤去重。
-                return _filter_unseen_messages(group, pre_caught, source='send-message-pre')
-
-            # ── 第三步：记录发送前的消息快照 ──
-            pre_msgs = []
-            last_id_before = None
-            try:
-                pre_msgs = wx.GetAllMessage()
-                if pre_msgs:
-                    last_id_before = pre_msgs[-1].id if hasattr(pre_msgs[-1], 'id') else pre_msgs[-1][-1]
-                    log.debug(f"[send] 发送前 {group} 最后消息ID: {last_id_before}")
-            except Exception as e:
-                log.debug(f"[send] 读取消息列表失败: {e}")
-
-            # ── 第四步：发送 ──
-            # "打字延迟"：模拟人类输入内容需要的时间
-            if isinstance(message, dict):
-                content_len = len(message.get("content", ""))
-            elif isinstance(message, str):
-                content_len = len(message)
-            else:
-                content_len = 0
-
-            typing_delay = min(max(content_len * 0.05, 0.3), 2.0)  # 0.3-2 秒
-            time.sleep(typing_delay + random.uniform(0, 0.3))
-
-            # 实际发送
-            actual_msg = message.get("content") if isinstance(message, dict) else message
-            actual_at = message.get("at") if isinstance(message, dict) else at
-            actual_at_all = message.get("at_all") if isinstance(message, dict) else at_all
-            log.info(f"[send] 发送消息到 {group}: msg={actual_msg[:30]!r}..., at={actual_at}, at_all={actual_at_all}")
-            try:
-                # 有 @ 时：@名字 + 回车选人，然后粘贴消息，最后回车发送
-                if (actual_at and isinstance(actual_at, list)) or actual_at_all:
-                    import uiautomation as uia
-                    from wxauto.utils import SetClipboardText
-                    # 确保窗口可见
-                    wx._show()
-                    human_delay(200, 400)
-                    # 获取输入框
-                    editbox = wx.ChatBox.EditControl(searchDepth=10)
-                    if not editbox.Exists():
-                        editbox = wx.ChatBox.EditControl(Name=group, searchDepth=10)
-                    if not editbox.HasKeyboardFocus:
-                        editbox.Click(simulateMove=False)
-                        human_delay(100, 200)
-
-                    # 清空输入框
-                    uia.SendKeys('{Ctrl}a', waitTime=0.05)
-                    time.sleep(0.1)
-
-                    # @所有人
-                    if actual_at_all:
-                        log.info("[send] 输入 @所有人 回车")
-                        uia.SendKeys('@所有人', waitTime=0.1)
-                        time.sleep(0.5)
-                        uia.SendKeys('{Enter}', waitTime=0.1)
-                        time.sleep(0.2)
-
-                    # @特定成员：输入 @名字 回车选人
-                    if actual_at and isinstance(actual_at, list):
-                        for member in actual_at:
-                            log.info(f"[send] 输入 @{member} 回车")
-                            uia.SendKeys(f'@{member}', waitTime=0.1)
-                            time.sleep(0.5)
-                            uia.SendKeys('{Enter}', waitTime=0.1)
-                            time.sleep(0.2)
-
-                    # 粘贴消息内容
-                    time.sleep(0.1)
-                    SetClipboardText(actual_msg)
-                    uia.SendKeys('{Ctrl}v', waitTime=0.1)
-                    time.sleep(0.3)
-
-                    # 回车发送
-                    uia.SendKeys('{Enter}', waitTime=0.1)
-                    log.info(f"[send] SendMsg(at) 完成")
-                else:
-                    wx.SendMsg(actual_msg, clear=True)
-                    log.info(f"[send] SendMsg 完成")
-            except Exception as send_e:
-                log.error(f"[send] SendMsg 异常: {send_e}")
-                import traceback
-                log.debug(traceback.format_exc())
-                raise
-            # 更新发送时间戳
-            with _get_main()._send_lock:
-                _get_main()._last_send_time = time.time()
-
-            # ── 第五步：等待消息出现在聊天记录中 ──
-            sent_id = None
-            for _ in range(20):  # 最多等 10 秒
-                time.sleep(0.5)
-                try:
-                    after_msgs = wx.GetAllMessage()
-                    if after_msgs and len(after_msgs) > len(pre_msgs):
-                        new_msgs = after_msgs[len(pre_msgs):]
-                        for nm in new_msgs:
-                            nm_sender = nm.sender if hasattr(nm, 'sender') else (nm[0] if isinstance(nm, (list, tuple)) else None)
-                            if nm_sender == 'Self':
-                                sent_id = nm.id if hasattr(nm, 'id') else nm[-1]
-                                break
-                        if sent_id:
-                            break
-                except Exception:
-                    pass
-
-            if sent_id:
-                log.debug(f"[send] 消息已确认发送 (ID={sent_id})")
-            else:
-                log.warning(f"[send] 消息可能未成功发送到 {group}")
-
-            # ── 第六步：捕获发送期间到达的新消息 ──
-            post_caught = []
-            try:
-                post_msgs = wx.GetAllMessage()
-                if post_msgs:
-                    start_idx = 0
-                    if last_id_before:
-                        for i, pm in enumerate(post_msgs):
-                            pm_id = pm.id if hasattr(pm, 'id') else pm[-1]
-                            if pm_id == last_id_before:
-                                start_idx = i + 1
-                                break
-
-                    new_after_send = post_msgs[start_idx:]
-                    for nm in new_after_send:
-                        nm_id = nm.id if hasattr(nm, 'id') else nm[-1]
-                        if sent_id and nm_id == sent_id:
-                            continue
-                        nm_type = nm.type if hasattr(nm, 'type') else None
-                        nm_sender = nm.sender if hasattr(nm, 'sender') else (nm[0] if isinstance(nm, (list, tuple)) else None)
-                        if nm_type != 'self' and nm_sender != 'Self':
-                            post_caught.append(nm)
-
-                    if post_caught:
-                        log.info(f"[send] 发送期间捕获 {len(post_caught)} 条新消息")
-            except Exception as e:
-                log.debug(f"[send] 捕获新消息失败: {e}")
-
-            post_caught = _read_send_updates(wx, group, post_caught)
-            return _filter_unseen_messages(group, pre_caught + post_caught, source='send-message')
-    
-    finally:
-        # 发送完成后重置标志和计数器
-        with _get_main()._send_lock:
-            _get_main()._sending_count -= 1
-            if _get_main()._sending_count <= 0:
-                _get_main()._is_sending = False
-                _get_main()._sending_count = 0
-
-
 @dataclass
 class GroupFileResult:
     group: str
@@ -720,270 +522,129 @@ class FileSendError(RuntimeError):
         self.caught = caught
 
 
-def send_file(filepath, group):
-    """发送文件并复用消息发送的窗口/锁保护。"""
-    if getattr(_get_main(), 'MOCK_SEND', False):
-        log.info(f"[MOCK FILE→{group}]: {filepath}")
+def _capture_during_send(target, before, wait_for_self):
+    """只收取同一窗口中快照之后的消息。控件重建时不重放历史。"""
+    if before is None:
         return []
+    last_id = _msg_attr(before[-1], 'id', 2) if before else None
+    updates = []
+    for _ in range(20 if wait_for_self else 1):
+        if wait_for_self:
+            time.sleep(0.5)
+        try:
+            current = target.messages()
+        except Exception as exc:
+            log.warning("发送后无法确认原会话，停止读取 (%s)", type(exc).__name__)
+            break
+        if last_id is not None:
+            index = next((i for i, msg in enumerate(current)
+                          if _msg_attr(msg, 'id', 2) == last_id), None)
+            if index is None:
+                break
+            updates = current[index + 1:]
+        else:
+            updates = current
+        if any(_msg_attr(msg, 'type') == 'self' or _msg_attr(msg, 'sender', 0) == 'Self'
+               for msg in updates):
+            return updates
+    if wait_for_self:
+        log.warning("未在目标会话确认本次发送")
+    return updates
 
-    with _get_main()._send_lock:
-        _get_main()._sending_count += 1
-        _get_main()._is_sending = True
-        _get_main()._last_send_time = time.time()
+
+def _send_to_chat(group, send, *, file=False, wait_for_self=False):
+    """文本、分段回复与文件统一绑定目标。整个收发过程由微信主线程持锁。"""
+    main = _get_main()
+    if getattr(main, 'MOCK_SEND', False):
+        log.info("[MOCK] 跳过微信发送")
+        return []
+    with main._send_lock:
+        main._sending_count += 1
+        main._is_sending = True
+        main._last_send_time = time.time()
 
     try:
         wx = get_wechat()
         human_action_delay()
-
         with _send_op_lock:
-            pre_caught = _capture_before_send(wx, group)
-
+            # 必须在任何切换前捕获未读，包括其他会话。
+            captured = _capture_before_send(wx, group)
+            target = before = error = None
             try:
-                if wx.ChatWith(group, notfound='raise') != group:
-                    raise RuntimeError("未打开指定会话")
+                target = SendTarget(wx, group)
                 human_delay(400, 900)
-            except Exception as e:
-                raise FileSendError(str(e), _filter_unseen_messages(group, pre_caught, source='send-file-pre')) from e
+                try:
+                    before = target.messages()
+                except Exception as exc:
+                    log.debug("发送前快照不可用 (%s)", type(exc).__name__)
+                if send(target) is False:
+                    raise RuntimeError("微信未接受发送内容")
+                with main._send_lock:
+                    main._last_send_time = time.time()
+            except Exception as exc:
+                error = exc
+                log.error("微信发送中止 (%s): %s", group, exc)
 
-            last_id_before = None
-            try:
-                pre_msgs = wx.GetAllMessage()
-                if pre_msgs:
-                    last_id_before = pre_msgs[-1].id if hasattr(pre_msgs[-1], 'id') else pre_msgs[-1][-1]
-            except Exception as e:
-                log.debug(f"[send-file] 读取消息列表失败: {e}")
+            if target is not None:
+                if not wait_for_self or error or before is None:
+                    human_delay(400, 1000)
+                updates = _capture_during_send(target, before, wait_for_self and not error)
+                captured.extend(_read_send_updates(wx, group, updates))
 
-            send_error = None
-            try:
-                log.info(f"[send-file] 发送文件到 {group}: {filepath}")
-                if wx.SendFiles(filepath) is False:
-                    raise RuntimeError("微信未接受文件")
-                with _get_main()._send_lock:
-                    _get_main()._last_send_time = time.time()
-            except Exception as send_e:
-                log.error(f"[send-file] SendFiles 异常: {send_e}")
-                send_error = send_e
-
-            human_delay(400, 1000)
-
-            post_caught = []
-            try:
-                post_msgs = wx.GetAllMessage()
-                if post_msgs and last_id_before:
-                    found_idx = -1
-                    for i, msg in enumerate(post_msgs):
-                        msg_id = msg.id if hasattr(msg, 'id') else msg[-1]
-                        if msg_id == last_id_before:
-                            found_idx = i
-                            break
-                    raw_new = post_msgs[found_idx + 1:] if found_idx >= 0 else post_msgs
-                    for msg in raw_new:
-                        msg_type = msg.type if hasattr(msg, 'type') else None
-                        sender = msg.sender if hasattr(msg, 'sender') else (msg[0] if isinstance(msg, (list, tuple)) else None)
-                        if msg_type != 'self' and sender != 'Self':
-                            post_caught.append(msg)
-                    if post_caught:
-                        log.info(f"[send-file] 发送期间捕获 {len(post_caught)} 条新消息")
-            except Exception as e:
-                log.debug(f"[send-file] 捕获新消息失败: {e}")
-
-            post_caught = _read_send_updates(wx, group, post_caught)
-            caught = _filter_unseen_messages(group, pre_caught + post_caught, source='send-file')
-            if send_error is not None:
-                raise FileSendError(str(send_error), caught) from send_error
-            return caught
-
+            if error is not None:
+                if file:
+                    raise FileSendError(str(error), _filter_unseen_messages(
+                        group, captured, source='send-file')) from error
+                if captured and getattr(main, 'ENABLE_RECEIVE', False):
+                    _pre_caught_other_chats.setdefault(group, []).extend(captured)
+                raise error
+            return _filter_unseen_messages(group, captured, source='send')
     finally:
-        with _get_main()._send_lock:
-            _get_main()._sending_count -= 1
-            if _get_main()._sending_count <= 0:
-                _get_main()._is_sending = False
-                _get_main()._sending_count = 0
+        with main._send_lock:
+            main._sending_count = max(0, main._sending_count - 1)
+            main._is_sending = main._sending_count > 0
+
+
+def send_message(message, group, at=None, at_all=False):
+    """单条消息与批量消息共用目标校验和 @ 处理。"""
+    return _send_texts([message], group, at, at_all, single=True)
 
 
 def send_messages(messages, group, at=None, at_all=False):
-    """批量发送多条消息到同一聊天（只切换一次窗口，捕获发送期间的新消息）
-    
-    与 send_message 不同，此方法一次发送多条消息，期间保持 _sending_count > 0，
-    防止主循环在消息之间最小化窗口。
-    """
-    if not messages:
-        return []
-
+    """整批绑定到同一个输入框，仅第一条带 @。"""
     if isinstance(messages, str):
         messages = [messages]
+    return _send_texts(messages, group, at, at_all, single=False)
 
-    # ════════════════════════════════════════════════════════
-    # 标记开始发送（整个批量发送期间保持）
-    # ════════════════════════════════════════════════════════
-    with _get_main()._send_lock:
-        _get_main()._sending_count += 1
-        _get_main()._is_sending = True
-        _get_main()._last_send_time = time.time()
-    
-    try:
-        wx = get_wechat()
-        human_action_delay()
 
-        # ── 互斥锁：确保 ChatWith+SendMsgs 不会被其他线程打断 ──
-        with _send_op_lock:
-            # ── 预捕获未读消息 ──
-            pre_caught = _capture_before_send(wx, group)
-
-            # ── 切换到目标聊天 ──
-            try:
-                wx.ChatWith(group)
-                human_delay(400, 900)
-            except Exception as e:
-                log.error(f"打开聊天 {group} 失败: {e}")
-                return _filter_unseen_messages(group, pre_caught, source='send-messages-pre')
-
-            # ── 记录发送前的消息快照 ──
-            last_id_before = None
-            try:
-                pre_msgs = wx.GetAllMessage()
-                if pre_msgs:
-                    last_id_before = pre_msgs[-1].id if hasattr(pre_msgs[-1], 'id') else pre_msgs[-1][-1]
-            except Exception as e:
-                log.debug(f"[send] 读取消息列表失败: {e}")
-
-            # ── 批量发送 ──
-            total_len = sum(len(m) if isinstance(m, str) else 20 for m in messages)
-            typing_time = min(5.0, max(0.8, total_len * 0.02 + random.uniform(0.5, 1.5)))
-            log.debug(f"[send] 模拟打字延迟 {typing_time:.1f}s ({len(messages)} 条消息)")
-            time.sleep(typing_time)
-
-            try:
-                # 提取字典消息中的 at 参数（与 send_message 保持一致）
-                first_msg_obj = messages[0] if messages else ""
-                actual_at = first_msg_obj.get("at") if isinstance(first_msg_obj, dict) else at
-                actual_at_all = first_msg_obj.get("at_all") if isinstance(first_msg_obj, dict) else at_all
-                first_msg = first_msg_obj.get("content") if isinstance(first_msg_obj, dict) else first_msg_obj
-
-                if (actual_at and isinstance(actual_at, list)) or actual_at_all:
-                    # 有 @ 时：@名字 + 回车选人，粘贴消息，回车发送
-                    import uiautomation as uia
-                    from wxauto.utils import SetClipboardText
-
-                    first_msg = messages[0] if messages else ""
-                    wx._show()
-                    human_delay(200, 400)
-                    editbox = wx.ChatBox.EditControl(searchDepth=10)
-                    if not editbox.Exists():
-                        editbox = wx.ChatBox.EditControl(Name=group, searchDepth=10)
-                    if not editbox.HasKeyboardFocus:
-                        editbox.Click(simulateMove=False)
-                        human_delay(100, 200)
-
-                    # 清空输入框
-                    uia.SendKeys('{Ctrl}a', waitTime=0.05)
-                    time.sleep(0.1)
-
-                    if actual_at_all:
-                        log.info("[send] 输入 @所有人 回车")
-                        uia.SendKeys('@所有人', waitTime=0.1)
-                        time.sleep(0.5)
-                        uia.SendKeys('{Enter}', waitTime=0.1)
-                        time.sleep(0.2)
-
-                    if actual_at and isinstance(actual_at, list):
-                        for member in actual_at:
-                            log.info(f"[send] 输入 @{member} 回车")
-                            uia.SendKeys(f'@{member}', waitTime=0.1)
-                            time.sleep(0.5)
-                            uia.SendKeys('{Enter}', waitTime=0.1)
-                            time.sleep(0.2)
-
-                    # 粘贴第一条消息
-                    time.sleep(0.1)
-                    SetClipboardText(first_msg)
-                    uia.SendKeys('{Ctrl}v', waitTime=0.1)
-                    time.sleep(0.3)
-                    uia.SendKeys('{Enter}', waitTime=0.1)
-                    log.info(f"[send] 第一条消息(带@)已发送: {first_msg[:30]}...")
-
-                    # 剩余消息用 SendMsgs 批量发送（不带 @）
-                    remaining = messages[1:] if len(messages) > 1 else []
-                    if remaining:
-                        time.sleep(random.uniform(0.5, 1.5))
-                        clean_remaining = [m.get("content") if isinstance(m, dict) else m for m in remaining]
-                        wx.SendMsgs(clean_remaining, group)
-                        log.debug(f"[send] 批量发送剩余 {len(remaining)} 条消息")
-                else:
-                    clean_messages = [m.get("content") if isinstance(m, dict) else m for m in messages]
-                    wx.SendMsgs(clean_messages, group)
-                log.debug(f"[send] 批量发送 {len(messages)} 条消息到 {group}")
-                # 更新发送时间戳
-                with _get_main()._send_lock:
-                    _get_main()._last_send_time = time.time()
-            except Exception as e:
-                log.error(f"[send] 批量发送失败: {e}")
-                return _filter_unseen_messages(group, pre_caught, source='send-messages-pre')
-
-            human_delay(400, 1000)
-
-            # ── 捕获发送期间到达的新消息 ──
-            send_caught = []
-            try:
-                post_msgs = wx.GetAllMessage()
-                if post_msgs and last_id_before:
-                    found_idx = -1
-                    for i, msg in enumerate(post_msgs):
-                        msg_id = msg.id if hasattr(msg, 'id') else msg[-1]
-                        if msg_id == last_id_before:
-                            found_idx = i
-                            break
-                    if found_idx >= 0:
-                        raw_new = post_msgs[found_idx + 1:]
-                    else:
-                        raw_new = post_msgs
-                    for msg in raw_new:
-                        msg_type = msg.type if hasattr(msg, 'type') else None
-                        sender = msg.sender if hasattr(msg, 'sender') else (msg[0] if isinstance(msg, (list, tuple)) else None)
-                        if msg_type != 'self' and sender != 'Self':
-                            send_caught.append(msg)
-                    if send_caught:
-                        log.info(f"[send] 发送期间 {group} 收到 {len(send_caught)} 条新消息")
-                elif post_msgs and not last_id_before:
-                    for msg in post_msgs:
-                        msg_type = msg.type if hasattr(msg, 'type') else None
-                        sender = msg.sender if hasattr(msg, 'sender') else (msg[0] if isinstance(msg, (list, tuple)) else None)
-                        if msg_type != 'self' and sender != 'Self':
-                            send_caught.append(msg)
-                    if send_caught:
-                        log.info(f"[send] 发送期间 {group} 收到 {len(send_caught)} 条新消息（首次）")
-            except Exception as e:
-                log.error(f"[send] 读取新消息失败: {e}")
-
-            # ── 合并去重 ──
-            send_caught = _read_send_updates(wx, group, send_caught)
-            all_caught = list(pre_caught)
-            seen_ids = set()
-            for msg in all_caught:
-                mid = msg.id if hasattr(msg, 'id') else (msg[-1] if isinstance(msg, (list, tuple)) else None)
-                if mid:
-                    seen_ids.add(mid)
-            for msg in send_caught:
-                mid = msg.id if hasattr(msg, 'id') else (msg[-1] if isinstance(msg, (list, tuple)) else None)
-                if mid and mid not in seen_ids:
-                    all_caught.append(msg)
-                elif not mid:
-                    all_caught.append(msg)
-
-            return _filter_unseen_messages(group, all_caught, source='send-messages')
-
-    except Exception as e:
-        log.error(f"[send] 批量发送失败: {e}")
+def _send_texts(messages, group, at, at_all, *, single):
+    if not messages:
+        return []
+    first = messages[0]
+    if isinstance(first, dict):
+        at = first.get("at", at)
+        at_all = first.get("at_all", at_all)
+    texts = [m.get("content") if isinstance(m, dict) else m for m in messages]
+    if not any(texts):
         return []
 
-    finally:
-        # 标记发送完成
-        with _get_main()._send_lock:
-            _get_main()._sending_count -= 1
-            if _get_main()._sending_count <= 0:
-                _get_main()._is_sending = False
-                _get_main()._sending_count = 0
-            log.debug(f"[send] 批量发送完成，剩余计数: {_get_main()._sending_count}")
+    def send(target):
+        total = sum(len(s) for s in texts if s)
+        if single:
+            time.sleep(min(max(total * 0.05, 0.3), 2.0) + random.uniform(0, 0.3))
+        else:
+            time.sleep(min(5.0, max(0.8, total * 0.02 + random.uniform(0.5, 1.5))))
+        for index, text in enumerate(texts):
+            if index:
+                time.sleep(random.uniform(0.5, 2.0))
+            target.send_text(text, at if index == 0 else None, at_all if index == 0 else False)
+
+    return _send_to_chat(group, send, wait_for_self=single)
+
+
+def send_file(filepath, group):
+    """发送文件，失败时保留发送前及发送期间捕获的消息。"""
+    return _send_to_chat(group, lambda target: target.send_file(filepath), file=True)
 
 
 def get_wechat():

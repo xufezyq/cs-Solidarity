@@ -300,50 +300,12 @@ def process_send_message(name, message, orig_senders, instances):
                     inst.handle_message(target_chat, msg)
 ```
 
-```python
-# core/wechat_instance.py: send_message()
-def send_message(message, group, at=None, at_all=False):
-    """发送消息并捕获发送期间的新消息"""
-    with _send_op_lock:
-        # 1. 预捕获未读消息（防止 ChatWith 清除未读状态）
-        pre_caught = []
-        all_new = wx.GetAllNewMessage()
-        if group in all_new:
-            pre_caught = [msg for msg in all_new[group] 
-                         if msg.type != 'self']
-        
-        # 2. 切换到目标聊天
-        wx.ChatWith(group)
-        human_delay(400, 900)
-        
-        # 3. 记录发送前的消息快照
-        pre_msgs = wx.GetAllMessage()
-        
-        # 4. 模拟输入延迟
-        typing_delay = min(max(len(message) * 0.05, 0.3), 2.0)
-        time.sleep(typing_delay)
-        
-        # 5. 处理@操作
-        if at or at_all:
-            # 确保窗口可见，输入 @成员 或 @所有人，回车选择，
-            # 再粘贴正文并回车发送。
-            pass
-        else:
-            wx.SendMsg(message, clear=True)
-        
-        # 7. 等待消息出现在聊天记录
-        for _ in range(20):
-            time.sleep(0.5)
-            after_msgs = wx.GetAllMessage()
-            if len(after_msgs) > len(pre_msgs):
-                break
-        
-        # 8. 捕获发送期间到达的新消息
-        post_caught = []
-        # ...
-        
-        return pre_caught + post_caught
-```
+[微信发送入口](../core/wechat_instance.py) 的 `send_message()`、`send_messages()`、`send_file()` 共用 `_send_to_chat()`。主线程持有发送锁，先捕获未读消息，再绑定 [SendTarget](../core/wechat_target.py)。
+
+1. 优先复用同一微信进程、名称完全匹配的独立聊天窗口。手动打开、夜间保留的独立窗口也能作为发送目标。
+2. 未找到独立窗口时，通过 `ChatWith(group, notfound='raise')` 选择会话，再检查一次是否唤起了独立窗口。使用主窗口时必须同时匹配会话标题和输入框名称。
+3. 一批消息只使用一个窗口。按键前检查目标窗口、输入框归属和焦点。检查失败时中止本次发送，文件失败由上层按群处理。
+4. 监听中的独立窗口沿用增量读取位置。其他会话对比发送前后的消息快照，合并去重后交给主循环。停读中的群跳过消息捕获。
 
 ---
 
@@ -370,22 +332,7 @@ def _send_message_with_dollar(self, reply, chat_id, at=None):
 
 ### 2. @操作执行
 
-```python
-# core/wechat_instance.py: send_message()/send_messages()
-if actual_at_all:
-    uia.SendKeys('@所有人', waitTime=0.1)
-    time.sleep(0.5)
-    uia.SendKeys('{Enter}', waitTime=0.1)
-
-for member in actual_at or []:
-    uia.SendKeys(f'@{member}', waitTime=0.1)
-    time.sleep(0.5)
-    uia.SendKeys('{Enter}', waitTime=0.1)
-
-SetClipboardText(actual_msg)
-uia.SendKeys('{Ctrl}v', waitTime=0.1)
-uia.SendKeys('{Enter}', waitTime=0.1)
-```
+`SendTarget.send_text()` 在目标输入框中依次输入 @所有人、@成员并回车选择，再粘贴正文发送。分段回复仅第一条带 @。每次粘贴或按回车前都会重新检查会话和焦点。
 
 ### 3. 防止窗口最小化
 
