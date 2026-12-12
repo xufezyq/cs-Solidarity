@@ -1008,7 +1008,7 @@ def start_instances(instances):
                         wx_is_minimized = True
 
                 # 连续空闲时，偶尔做一次长暂停（模拟人类去做别的事）
-                if not intervals and idle_cycle_count > 0 and idle_cycle_count % random.randint(8, 20) == 0:
+                if idle_cycle_count > 0 and idle_cycle_count % random.randint(8, 20) == 0:
                     pause = random.uniform(5, 15)
                     info(f"模拟人类空闲暂停 {pause:.0f}s...")
                     if not wx_is_minimized:
