@@ -43,7 +43,7 @@ python -m unittest discover -s tests -p test_cs2_news_updates.py
 1. 先读现有公告，按本轮已实现的行为写面向群成员的 MONO 风格短句。每条独占一个数组元素，用空字符串分段。示例 `- CS2 公告分好段了 每条更新单独一行`。
 2. 同一轮待发布的功能放进同一份公告，继续修改某个功能时更新对应条目。用户要求只写本轮或开始新一轮公告时，删去上一轮的功能条目。用户要求跳过公告时遵从本次要求。
 3. 默认保留开头的 `{version}` 占位符及现有面板、项目链接。实际版本由 `version.py` 提供，勿为公告单独改版本。修改后解析 JSON，确认 `code_update_lines` 仍为字符串数组，并核对其他字段。公告和输出中都要避开密钥、token 和个人信息。
-4. `SteamAuto` 从实例配置读取公告。公告非空且 `debug=False` 时，`start()` 按换行拼接并替换 `{version}`，调用 `send_message()` 入队。主线程按实例的 `wechat_groups` 逐群处理，受发送开关、维护时段和 `mock_send` 等配置影响。每次符合条件的启动都会重新入队。配置更新只准备下次启动的文案。公告验证用配置检查，避免自行启动或重启 Bot，也避免直接调用微信或本地发送接口。[公告入口](instances/steam_auto.py) · [主线程](main.py)
+4. `SteamAuto` 从实例配置读取公告。公告非空、`debug=False` 且有群当天尚未提交公告时，`start()` 按换行拼接并替换 `{version}`，调用 `send_message()` 入队。主线程按实例的 `wechat_groups` 逐群处理，受发送开关、维护时段和 `mock_send` 等配置影响。每群按本地自然日最多提交一次，按回车前将日期写入 `steam_data.json` 的 `startup_notice_dates`。当天修改文案或版本不会重发。公告验证用配置检查，避免自行启动或重启 Bot，也避免直接调用微信或本地发送接口。[公告入口](instances/steam_auto.py) · [主线程](main.py)
 
 ## 文档与清理
 

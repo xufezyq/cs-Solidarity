@@ -22,12 +22,44 @@ class SendTarget:
             searchDepth=1, ClassName='ChatWnd', Name=group)
         self.detached = window.Exists(maxSearchSeconds=0.1)
         if not self.detached:
+            # 最小化或 UIA 缓存失效时，顶层遍历可能漏掉已存在的独立窗口。
+            hwnd = win32gui.FindWindow('ChatWnd', group)
+            if hwnd:
+                window = uia.ControlFromHandle(hwnd)
+                if not window or window.NativeWindowHandle != hwnd:
+                    raise RuntimeError("独立窗口存在，但无法绑定到对应的控件树")
+                self.detached = True
+                reader = None
+        # 发送队列先于首次轮询执行。即使读取失败清掉了 reader，监听时段仍只向独立窗口发送。
+        inbox = getattr(wx, 'group_inbox', None)
+        if not self.detached and inbox and inbox.active_dates.get(group):
+            try:
+                wx.OpenGroupReader(group)
+            except Exception as exc:
+                raise RuntimeError(f"发送前无法恢复独立群窗口：{exc}") from exc
+            reader = wx.group_readers.get(group)
+            if reader is None:
+                raise RuntimeError("独立群窗口未绑定")
+            window = reader.UiaAPI
+            self.detached = True
+        if not self.detached:
             if reader is not None:
                 raise RuntimeError("独立群窗口已关闭，等待监听重新绑定")
             if wx.ChatWith(group, notfound='raise') != group:
                 raise RuntimeError("微信未打开指定会话")
             # 点击会话也可能唤起独立窗口，不能将 ChatWith 的返回值视为切换成功。
+            self.detached = window.Exists(maxSearchSeconds=0.3)
+
+        if not self.detached:
+            # ChatWith 返回时，微信可能还没完成主窗口切换或唤起独立窗口。
+            edit = wx.ChatBox.EditControl(Name=group)
+            ready = edit.Exists(maxSearchSeconds=2)
             self.detached = window.Exists(maxSearchSeconds=0.1)
+            if not self.detached and not ready:
+                # 主窗口的 ChatBox 也可能已被微信重建，只允许按完整名称在同一主窗口内查找。
+                edit = wx.UiaAPI.EditControl(Name=group)
+                if not edit.Exists(maxSearchSeconds=0.5):
+                    raise RuntimeError("主窗口未找到与群名匹配的输入框，未检测到独立窗口")
 
         self.window = window if self.detached else wx.UiaAPI
         self.hwnd = self.window.NativeWindowHandle
@@ -39,17 +71,34 @@ class SendTarget:
                 win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
             if win32gui.GetForegroundWindow() != self.hwnd:
                 win32gui.SetForegroundWindow(self.hwnd)
-            self.edit = window.EditControl(Name=group, searchDepth=10)
-            if not self.edit.Exists(maxSearchSeconds=0.2):
-                # 部分版本独立窗口的编辑框没有名称，只允许唯一的消息输入框。
-                self.edit = window.EditControl(searchDepth=10)
-                if window.EditControl(searchDepth=10, foundIndex=2).Exists(maxSearchSeconds=0.1):
-                    raise RuntimeError("无法唯一确定独立窗口输入框")
+            self.edit = self._find_detached_editor(reader)
         else:
-            self.edit = wx.ChatBox.EditControl(Name=group, searchDepth=10)
-        if not self.edit.Exists(maxSearchSeconds=1):
-            raise RuntimeError("未找到目标会话输入框")
+            self.edit = edit
         self._check_editor()
+
+    def _find_detached_editor(self, reader):
+        # ChatWnd 的消息编辑器可能嵌套在十层以上，和 wxauto 的监听器一样不限制深度。
+        for attempt in range(2):
+            if attempt:
+                # 恢复窗口后 UIA 可能重建控件树。只从已校验的原句柄重新取根节点。
+                root = uia.ControlFromHandle(self.hwnd)
+                if not root or root.ProcessId != self.wx.UiaAPI.ProcessId:
+                    raise RuntimeError("独立窗口已失效或所属进程已变化")
+                self.window = root
+            self._check_window()
+            named = self.window.EditControl(Name=self.group)
+            if named.Exists(maxSearchSeconds=0.3):
+                return named
+            edit = reader.editbox if reader is not None and not attempt else self.window.EditControl()
+            if not edit.Exists(maxSearchSeconds=1.5):
+                continue
+            if edit.Name != self.group and self.window.EditControl(foundIndex=2).Exists(maxSearchSeconds=0.1):
+                raise RuntimeError("无法唯一确定独立窗口输入框")
+            return edit
+        raise RuntimeError(
+            f"独立窗口未找到输入框（已刷新控件树，前台={win32gui.GetForegroundWindow() == self.hwnd}，"
+            f"最小化={bool(win32gui.IsIconic(self.hwnd))}）"
+        )
 
     def _check_window(self):
         if self.window.NativeWindowHandle != self.hwnd:
@@ -87,7 +136,7 @@ class SendTarget:
             self.edit.Click(simulateMove=False)
         self._keys('{Ctrl}a')
 
-    def send_text(self, text, at=None, at_all=False):
+    def send_text(self, text, at=None, at_all=False, *, before_submit=None):
         if not text:
             return
         self._prepare()
@@ -100,7 +149,7 @@ class SendTarget:
             self._keys('{Enter}')
             time.sleep(0.2)
         SetClipboardText(text)
-        self._paste()
+        self._paste(before_submit)
 
     def send_file(self, filepath):
         files = [filepath] if isinstance(filepath, (str, os.PathLike)) else list(filepath)
@@ -111,10 +160,15 @@ class SendTarget:
         self._paste()
         return True
 
-    def _paste(self):
+    def _paste(self, before_submit=None):
         self._keys('{Ctrl}v')
         for _ in range(20):
             if self.edit.GetValuePattern().Value:
+                if before_submit is not None:
+                    self._check_editor()
+                    if not self.edit.HasKeyboardFocus:
+                        raise RuntimeError("目标输入框已失去焦点")
+                    before_submit()
                 self._keys('{Enter}')
                 return
             time.sleep(0.1)

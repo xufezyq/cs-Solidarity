@@ -767,12 +767,14 @@ class WeChat(WeChatBase):
             if create:
                 if self.ChatWith(who, notfound='raise') != who:
                     raise TargetNotFoundError('群名未精确匹配')
-                item = self._find_session_item(who)
-                if not item:
-                    raise TargetNotFoundError('找不到目标会话')
-                item.DoubleClick(simulateMove=False)
-                if not window.Exists(maxSearchSeconds=2):
-                    raise TargetNotFoundError('独立群窗口未打开')
+                # 单击会话可能已唤起拆出的群窗口，此时主窗口不再显示该群。
+                if not window.Exists(maxSearchSeconds=0.3):
+                    item = self._find_session_item(who)
+                    if not item:
+                        raise TargetNotFoundError('找不到目标会话')
+                    item.DoubleClick(simulateMove=False)
+                    if not window.Exists(maxSearchSeconds=2):
+                        raise TargetNotFoundError('独立群窗口未打开')
         finally:
             if restore_minimized:
                 try:

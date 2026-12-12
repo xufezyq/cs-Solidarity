@@ -80,7 +80,7 @@ class GroupInboxTests(unittest.TestCase):
         old.UiaAPI.Exists.return_value = False
         wx.group_readers = {"group": old}
         window = Mock(NativeWindowHandle=20)
-        window.Exists.side_effect = [False, True]
+        window.Exists.side_effect = [False, False, True]
         window.ListControl.return_value.GetLastChildControl.return_value.GetRuntimeId.return_value = [42]
         with patch('wxauto.wxauto.uia.WindowControl', return_value=window), \
                 patch('wxauto.wxauto.win32gui.IsIconic', side_effect=lambda hwnd: hwnd == 10), \

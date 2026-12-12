@@ -60,7 +60,7 @@ Dust II                        31 分钟
 | TeamSpeak | [`teamspeak_auto.py`](../instances/teamspeak_auto.py) 和 [`utils/teamspeak_service.py`](../utils/teamspeak_service.py) 目前主要处理点歌姬位置和回收。先把现有状态做成短句。若能接到点歌服务返回的排队事件，再做小票。 | 现有数据可报「点歌姬回大厅了」。接到真实歌曲和队列位置后，可报「阿北点了《某首歌》，前面还有 2 首」。 |
 | 赛后评价 | 从当前比赛选一至两项可归到人的表现，用固定规则直接写正文。 | 「琳涛他爸打出四杀，补枪击杀 8 次，全场最多。」 |
 | 灾害预警 | [`disaster_instance.py`](../Plugins/disaster_warning/disaster_instance.py) 和插件现有文本及地图路径，优先保持文字快发。只在需要版面调整时优化地图的地点、时间、级别层次。 | 先看到有效预警，再收到地图。口吻直接。 |
-| 启动公告 | `SteamAuto.start()` 继续读取 `code_update_lines`。如需整理就用短句、每项一行，保留版本和链接。 | 一条版本更新，几秒能扫完；下次符合条件的启动会再次按现有规则入队。 |
+| 启动公告 | `SteamAuto.start()` 继续读取 `code_update_lines`。如需整理就用短句、每项一行，保留版本和链接。 | 每群每天最多发送一次，当天重启、换版本或改文案都不重复发送。 |
 
 ## 后续值得试的自动栏目
 

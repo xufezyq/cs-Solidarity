@@ -42,6 +42,10 @@ except ImportError:
     APP_VERSION = "1.0.0"
 
 
+class _StartupNotice(str):
+    """随主线程队列传递公告标记，普通文字不参与每日限发。"""
+
+
 class SteamAuto(BaseInstance):
     DEFAULT_GAME_EVENT_MUTE_CONFIG = {
         'enabled': True,
@@ -464,6 +468,34 @@ class SteamAuto(BaseInstance):
         except Exception as e:
             log.warning(f"数据迁移失败: {e}")
 
+    def _pending_notice_groups(self):
+        today = datetime.now().date().isoformat()
+        state = self.load_config(self.data_path) if Path(self.data_path).exists() else {}
+        dates = state.get("startup_notice_dates", {})
+        return [group for group in dict.fromkeys(self.wechat_groups) if dates.get(group) != today]
+
+    def _claim_notice(self, group):
+        # 实际回车前持久化。即使按键后进程立即退出，重启也不会重复发送。
+        today = datetime.now().date().isoformat()
+        with edit_json(self.data_path) as state:
+            dates = state.setdefault("startup_notice_dates", {})
+            if dates.get(group) == today:
+                raise RuntimeError("该群今日已提交启动公告")
+            dates[group] = today
+
+    def _queue_startup_notice(self):
+        if self.debug or not self.code_update_lines:
+            return
+        try:
+            if not self._pending_notice_groups():
+                log.info("今日启动公告已处理，跳过")
+                return
+            text = "\n".join(self.code_update_lines).replace('{version}', APP_VERSION)
+            if text.strip():
+                self.send_message(_StartupNotice(text))
+        except Exception:
+            log.exception("启动公告入队失败，继续启动 Steam 监控")
+
     def send_message(self, message):
         """
         发送消息到所有配置的微信群/个人
@@ -472,9 +504,15 @@ class SteamAuto(BaseInstance):
         if not message or not str(message).strip():
             return
         
-        for group in self.wechat_groups:
+        notice = isinstance(message, _StartupNotice)
+        groups = self._pending_notice_groups() if notice else self.wechat_groups
+        for group in groups:
             try:
-                wechat_instance.send_message(str(message), group)
+                if notice:
+                    wechat_instance.send_message(str(message), group,
+                                                 before_submit=lambda g=group: self._claim_notice(g))
+                else:
+                    wechat_instance.send_message(str(message), group)
                 log.info(f"[{datetime.now()}] 消息已发送到: {group}")
             except Exception as e:
                 log.info(f"[{datetime.now()}] 发送消息到 {group} 失败: {e}")
@@ -2503,15 +2541,7 @@ class SteamAuto(BaseInstance):
         """
         启动定时检查（检查间隔来源于实例配置 self.check_interval）
         """
-        # 首次启动时发送更新消息（非调试模式）
-        # 注意：此时 send_message 已被主框架替换为入队函数，会受维护时间检查控制
-        if self.code_update_lines and not self.debug:
-            log.info(f"[{datetime.now()}] 准备发送启动更新消息")
-            msg = "\n".join(self.code_update_lines).replace('{version}', APP_VERSION)
-            self.send_message(msg)
-            log.info(f"[{datetime.now()}] 启动更新消息已加入队列")
-            # 等待一小段时间让主线程处理队列
-            time.sleep(2)
+        self._queue_startup_notice()
         
         check_interval = int(self.check_interval) if isinstance(self.check_interval, (int, float, str)) else 60
         log.info(f"[{datetime.now()}] [cs-Solidarity v{APP_VERSION}] 程序启动")

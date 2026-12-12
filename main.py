@@ -752,7 +752,7 @@ def start_instances(instances):
 
     # 拦截 wechat_instance.send_message（所有消息发往微信的唯一出口）
     _orig_wx_send = wechat_instance.send_message
-    def _intercepted_wx_send(message, group, at=None, at_all=False):
+    def _intercepted_wx_send(message, group, at=None, at_all=False, *, before_submit=None):
         global _on_message_interceptor, _current_processing_instance
         # 确定发送实例名：_current_processing_instance → _web_processing_instances → "wechat"
         src = _current_processing_instance or _web_processing_instances.get(group) or "wechat"
@@ -781,7 +781,8 @@ def start_instances(instances):
                 message = prefix + message
             at = None
             at_all = False
-        return send_on_main(_orig_wx_send, group, message, at=at, at_all=at_all)
+        return send_on_main(_orig_wx_send, group, message, at=at, at_all=at_all,
+                            before_submit=before_submit)
     wechat_instance.send_message = _intercepted_wx_send
 
     # 同时拦截 send_messages（批量发送，KoriChat 的 $ 分割回复走此路径）

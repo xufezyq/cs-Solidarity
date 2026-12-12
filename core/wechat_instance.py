@@ -605,9 +605,9 @@ def _send_to_chat(group, send, *, file=False, wait_for_self=False):
             main._is_sending = main._sending_count > 0
 
 
-def send_message(message, group, at=None, at_all=False):
+def send_message(message, group, at=None, at_all=False, *, before_submit=None):
     """单条消息与批量消息共用目标校验和 @ 处理。"""
-    return _send_texts([message], group, at, at_all, single=True)
+    return _send_texts([message], group, at, at_all, single=True, before_submit=before_submit)
 
 
 def send_messages(messages, group, at=None, at_all=False):
@@ -617,7 +617,7 @@ def send_messages(messages, group, at=None, at_all=False):
     return _send_texts(messages, group, at, at_all, single=False)
 
 
-def _send_texts(messages, group, at, at_all, *, single):
+def _send_texts(messages, group, at, at_all, *, single, before_submit=None):
     if not messages:
         return []
     first = messages[0]
@@ -637,7 +637,8 @@ def _send_texts(messages, group, at, at_all, *, single):
         for index, text in enumerate(texts):
             if index:
                 time.sleep(random.uniform(0.5, 2.0))
-            target.send_text(text, at if index == 0 else None, at_all if index == 0 else False)
+            target.send_text(text, at if index == 0 else None, at_all if index == 0 else False,
+                             before_submit=before_submit)
 
     return _send_to_chat(group, send, wait_for_self=single)
 

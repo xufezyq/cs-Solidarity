@@ -2,7 +2,7 @@ import json
 import threading
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -28,6 +28,72 @@ class ReportPipeline(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "steam_data.json"
         self.bot = SteamAuto(data_path=str(self.path), wechat_groups=["A", "B"])
+
+    def test_startup_notice_once_per_group_per_day_across_restarts(self):
+        self.path.write_text('{"existing": 1}', encoding="utf-8")
+        sent = []
+        def submit(text, group, *, before_submit=None):
+            if before_submit:
+                before_submit()
+            sent.append((group, text))
+
+        self.bot.code_update_lines = ["v{version}", "one"]
+        with (patch.object(wechat_instance, "send_message", side_effect=submit),
+              patch("instances.steam_auto.datetime") as clock):
+            clock.now.return_value = datetime(2026, 12, 12, 23, 59)
+            queue = []
+            with patch.object(self.bot, "send_message", side_effect=queue.append):
+                self.bot._queue_startup_notice()
+                self.bot._queue_startup_notice()
+            self.assertEqual(len(queue), 2)
+            self.assertNotIn("startup_notice_dates", json.loads(self.path.read_bytes()))
+            for item in queue:
+                self.bot.send_message(item)
+            self.assertEqual([g for g, _ in sent], ["A", "B"])
+            self.assertNotIn("{version}", sent[0][1])
+            restarted = SteamAuto(data_path=str(self.path), wechat_groups=["A", "B", "B", "C"],
+                                  code_update_lines=["different"])
+            restarted._queue_startup_notice()
+            self.assertEqual([g for g, _ in sent], ["A", "B", "C"])
+            with patch.object(restarted, "send_message") as enqueue:
+                restarted._queue_startup_notice()
+                enqueue.assert_not_called()
+            self.bot.send_message("normal")
+            self.assertEqual(sent[-2:], [("A", "normal"), ("B", "normal")])
+            clock.now.return_value = datetime(2026, 12, 13, 8)
+            restarted._queue_startup_notice()
+            self.assertEqual(sent[-3:], [("A", "different"), ("B", "different"), ("C", "different")])
+        data = json.loads(self.path.read_bytes())
+        self.assertEqual(data["existing"], 1)
+        self.assertEqual(data["startup_notice_dates"], dict.fromkeys("ABC", "2026-12-13"))
+
+    def test_notice_missing_editor_only_retries_unsent_group(self):
+        self.bot.code_update_lines = ["hello"]
+        calls = []
+        def submit(text, group, *, before_submit):
+            calls.append(group)
+            if group == "A" and calls.count(group) == 1:
+                raise RuntimeError("未找到目标会话输入框")
+            before_submit()
+            if group == "B":
+                raise RuntimeError("提交结果不确定")
+        with patch.object(wechat_instance, "send_message", side_effect=submit):
+            self.bot._queue_startup_notice()
+            self.bot._queue_startup_notice()
+            self.bot._queue_startup_notice()
+        self.assertEqual(calls, ["A", "B", "A"])
+
+    def test_empty_debug_and_mock_notices_do_not_record_delivery(self):
+        with patch.object(self.bot, "send_message") as enqueue:
+            self.bot._queue_startup_notice()
+            self.bot.debug = True
+            self.bot.code_update_lines = ["hello"]
+            self.bot._queue_startup_notice()
+            enqueue.assert_not_called()
+        self.bot.debug = False
+        with patch.object(wechat_instance, "_get_main", return_value=SimpleNamespace(MOCK_SEND=True)):
+            self.bot._queue_startup_notice()
+        self.assertFalse(self.path.exists())
 
     def test_group_delivery_retries_only_failures_and_dispatches_captured_messages(self):
         # Importing the entry point installs its maintenance hook on core.
