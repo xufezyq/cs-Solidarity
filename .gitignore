@@ -75,6 +75,7 @@ tests/*
 !tests/test_cs2_match_reports.py
 !tests/test_cs2_daily_digest.py
 !tests/test_report_pipeline.py
+!tests/test_group_dialogue.py
 
 # KouriChat 配置文件
 KouriChat/data/config/

@@ -34,6 +34,7 @@ class WeChat(WeChatBase):
         self.language = language
         self.lastmsgid = None
         self.listen = dict()
+        self.group_readers = {}
         self._checkversion()
         self.UiaAPI = uia.WindowControl(ClassName='WeChatMainWndForPC', searchDepth=1)
         self._show()
@@ -247,9 +248,12 @@ class WeChat(WeChatBase):
             self.A_ChatIcon.DoubleClick(simulateMove=False)
             sessiondict = self.GetSessionList(newmessage=True)
             at_marker_sessions = set(getattr(self, '_at_marker_sessions', set()))
-            pending = {session: sessiondict[session] for session in sessiondict if session not in processed_sessions}
+            pending = {session: count for session, count in sessiondict.items()
+                       if session not in processed_sessions and session not in self.group_readers}
             if not pending:
                 empty_checks += 1
+                if sessiondict and self.group_readers.keys() >= sessiondict.keys():
+                    break
                 if empty_checks < 3 and self.CheckNewMessage():
                     continue
                 break
@@ -754,6 +758,34 @@ class WeChat(WeChatBase):
         print(f'获取到 {len(AcceptableNewFriendsList)} 条新的好友申请')
         return AcceptableNewFriendsList
     
+    def OpenGroupReader(self, who):
+        """绑定独立群窗口。只在首次创建时操作主窗口，后续读取不切换前台。"""
+        window = uia.WindowControl(searchDepth=1, ClassName='ChatWnd', Name=who)
+        create = not window.Exists(maxSearchSeconds=0.1)
+        restore_minimized = create and win32gui.IsIconic(self.HWND)
+        try:
+            if create:
+                if self.ChatWith(who, notfound='raise') != who:
+                    raise TargetNotFoundError('群名未精确匹配')
+                item = self._find_session_item(who)
+                if not item:
+                    raise TargetNotFoundError('找不到目标会话')
+                item.DoubleClick(simulateMove=False)
+                if not window.Exists(maxSearchSeconds=2):
+                    raise TargetNotFoundError('独立群窗口未打开')
+        finally:
+            if restore_minimized:
+                try:
+                    self.ChatWith(self._lang('文件传输助手'))
+                finally:
+                    win32gui.ShowWindow(self.HWND, win32con.SW_SHOWMINNOACTIVE)
+
+        # 主窗口收起后再检查独立窗口，避免微信连带最小化群聊。
+        chat = ChatWnd(who, self.language, start_at_end=True)
+        if chat.lastmsgid is None:
+            raise RuntimeError('尚未加载群消息，稍后再建立读取起点')
+        self.group_readers[who] = chat
+
     def AddListenChat(self, who, savepic=False):
         """添加监听对象
         

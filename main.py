@@ -5,6 +5,7 @@ import time
 import sys
 from collections import OrderedDict
 import random
+from functools import partial
 from datetime import datetime, time as dt_time
 from pathlib import Path
 from core import init_wechat, wechat_instance, get_instance_from_item, BaseInstance
@@ -51,6 +52,7 @@ MAINTENANCE_END = dt_time(8, 0)     # 维护结束时间
 ENABLE_SEND = True                   # 是否允许发送消息
 ENABLE_RECEIVE = True                # 是否允许接收消息（处理消息）
 ENABLE_FLASH_DETECT = True           # 是否检测新消息（闪烁检测）
+RECEIVE_BATCH_SECONDS = 0            # 收到通知后合并读取的时间窗口
 
 # 消息拦截器：用于 Web 聊天页面捕获实例回复
 # 回调签名: interceptor(instance_name, message)
@@ -312,6 +314,9 @@ def process_all_pending_messages(msg_queue, orig_senders, orig_file_senders=None
                     _discard_queued_file(name, message, orig_file_senders)
                 msg_queue.task_done()
                 continue
+            if send_type == "wechat_call" and not ENABLE_SEND:
+                msg_queue.task_done()
+                continue
             # 首次需要真正发送时才恢复窗口（web-only 消息不弹窗）
             if not window_restored and (send_type == "file" or _needs_wx_send(message)):
                 hwnd = win32gui.FindWindow('WeChatMainWndForPC', None)
@@ -319,7 +324,21 @@ def process_all_pending_messages(msg_queue, orig_senders, orig_file_senders=None
                     human_delay(300, 1200)
                     restore_wechat()
                 window_restored = True
-            if send_type == "file":
+            if send_type == "wechat_call":
+                try:
+                    caught = message()
+                    did_send = True
+                except wechat_instance.FileSendError as exc:
+                    caught = exc.caught
+                    did_send = False
+                    error(f"文件发送失败: {exc}")
+                except Exception as exc:
+                    caught = []
+                    did_send = False
+                    error(f"微信发送失败: {exc}")
+                if caught and instances:
+                    dispatch_caught(name, caught, instances)
+            elif send_type == "file":
                 did_send = process_send_file(name, message, orig_file_senders or {}, instances)
                 if not ENABLE_SEND:
                     _discard_queued_file(name, message, orig_file_senders)
@@ -623,6 +642,7 @@ def detect_flash():
 def load_master_config(config_file):
     global DEBUG_MODE, MAINTENANCE_START, MAINTENANCE_END
     global ENABLE_SEND, ENABLE_RECEIVE, ENABLE_FLASH_DETECT, MOCK_SEND
+    global RECEIVE_BATCH_SECONDS
     if not Path(config_file).exists():
         return {}
     try:
@@ -652,6 +672,11 @@ def load_master_config(config_file):
     ENABLE_SEND = cfg.get('enable_send', True)
     ENABLE_RECEIVE = cfg.get('enable_receive', True)
     ENABLE_FLASH_DETECT = cfg.get('enable_flash_detect', True)
+    batch_seconds = cfg.get('receive_batch_seconds', 0)
+    if type(batch_seconds) is not int or batch_seconds < 0:
+        warning("receive_batch_seconds 应为非负整数，使用 0")
+        batch_seconds = 0
+    RECEIVE_BATCH_SECONDS = batch_seconds
     MOCK_SEND = cfg.get('mock_send', False)
     
     return cfg
@@ -709,8 +734,21 @@ def start_instances(instances):
             return enqueue_file
         inst.send_file = make_file_enqueue(name)
 
-        threading.Thread(target=inst.start, daemon=True).start()
-        info(f"实例 {name} ({type(inst).__name__}) 已启动")
+    def send_on_main(sender, group, content, **kwargs):
+        if MOCK_SEND:
+            debug(f"[MOCK] 跳过发往 {group} 的微信发送")
+            return []
+        if threading.current_thread() is threading.main_thread():
+            return sender(content, group, **kwargs)
+        msg_queue.put((group, "wechat_call", partial(sender, content, group, **kwargs)))
+        return []
+
+    original_send_file = wechat_instance.send_file
+
+    def send_file_on_main(filepath, group):
+        return send_on_main(original_send_file, group, filepath)
+
+    wechat_instance.send_file = send_file_on_main
 
     # 拦截 wechat_instance.send_message（所有消息发往微信的唯一出口）
     _orig_wx_send = wechat_instance.send_message
@@ -743,7 +781,7 @@ def start_instances(instances):
                 message = prefix + message
             at = None
             at_all = False
-        return _orig_wx_send(message, group, at=at, at_all=at_all)
+        return send_on_main(_orig_wx_send, group, message, at=at, at_all=at_all)
     wechat_instance.send_message = _intercepted_wx_send
 
     # 同时拦截 send_messages（批量发送，KoriChat 的 $ 分割回复走此路径）
@@ -772,8 +810,16 @@ def start_instances(instances):
             # Web 来源的消息不 @
             at = None
             at_all = False
-        return _orig_wx_sends(messages, group, at=at, at_all=at_all)
+        return send_on_main(_orig_wx_sends, group, messages, at=at, at_all=at_all)
     wechat_instance.send_messages = _intercepted_wx_sends
+
+    wx = None if MOCK_SEND else wechat_instance.get_wechat()
+    for name, inst in instances:
+        if isinstance(inst, BaseInstance):
+            if hasattr(inst, 'group_read_intervals'):
+                inst.robot_name = getattr(wx, 'nickname', '')
+            threading.Thread(target=inst.start, daemon=True).start()
+            info(f"实例 {name} ({type(inst).__name__}) 已启动")
 
     # MOCK_SEND 模式下不操作微信，实例后台任务继续运行
     if MOCK_SEND:
@@ -784,7 +830,12 @@ def start_instances(instances):
             time.sleep(1)
 
     # 启动时先切换到文件传输助手，然后最小化
-    wx = wechat_instance.get_wechat()
+    intervals = {}
+    hours = {}
+    for _, inst in instances:
+        intervals.update(getattr(inst, 'group_read_intervals', {}))
+        hours.update(getattr(inst, 'group_read_hours', {}))
+    group_inbox = wechat_instance.GroupInbox(wx, intervals, hours)
     if wx:
         try:
             with _send_op_lock:
@@ -800,6 +851,7 @@ def start_instances(instances):
     poll_jitter = 1.5      # 轮询抖动幅度
     last_poll_time = 0
     last_flash_time = 0
+    receive_due_at = None
     wx_is_minimized = True
     idle_cycle_count = 0   # 连续空闲轮询次数
     recording_pause_logged = False
@@ -848,6 +900,11 @@ def start_instances(instances):
                     process_all_pending_messages(msg_queue, orig_senders, orig_file_senders, instances)
                 if not api_send_queue.empty():
                     process_api_send_requests(instances)
+                # 发送已打开微信时复用同一个窗口执行待收取的批次。
+                hwnd = win32gui.FindWindow('WeChatMainWndForPC', None)
+                wx_is_minimized = not hwnd or bool(win32gui.IsIconic(hwnd))
+                if receive_due_at is not None and not wx_is_minimized:
+                    receive_due_at = time.monotonic()
                 last_flash_time = time.time()
                 idle_cycle_count = 0
                 # 队列处理完成后，等待一小段时间确保所有后台发送完成
@@ -855,6 +912,13 @@ def start_instances(instances):
                 # 不立即设置 wx_is_minimized = True，因为 KoriChat 等实例可能还在发送消息
                 # 让后续的闪烁检测逻辑来处理窗口最小化
                 # 不 continue——继续往下做闪烁检测，同一轮完成收发
+
+            for chat_name, messages in wechat_instance.take_pre_caught_messages().items():
+                dispatch_caught(chat_name, messages, instances)
+
+            if ENABLE_RECEIVE and not cs2_recording.is_set() and not is_maintenance_time():
+                for chat_name, messages in group_inbox.poll().items():
+                    dispatch_caught(chat_name, messages, instances)
 
             # ── 第二步：闪烁检测 → 收消息 ──
             # 此时所有 ChatWith 都已完成，闪烁状态干净
@@ -886,35 +950,36 @@ def start_instances(instances):
 
             # 检查是否允许检测新消息
             if not ENABLE_FLASH_DETECT:
+                receive_due_at = None
                 if idle_cycle_count % 10 == 0:  # 每 10 次循环打印一次日志
                     # debug("[闪烁检测] 跳过：检测功能已禁用")
                     pass
                 time.sleep(0.1)
                 continue
             
-            is_flashing = detect_flash()
+            if not ENABLE_RECEIVE:
+                receive_due_at = None
+                continue
+            receive_now = time.monotonic()
+            if receive_due_at is None and detect_flash() and not group_inbox.only_watched_unread():
+                receive_due_at = receive_now + RECEIVE_BATCH_SECONDS
             idle_cycle_count += 1
 
-            if is_flashing:
+            if receive_due_at is not None:
+                if receive_now < receive_due_at:
+                    continue
+                receive_due_at = None
                 last_flash_time = now
                 idle_cycle_count = 0
-                
-                # 检查是否允许接收消息
-                if not ENABLE_RECEIVE:
-                    debug("[闪烁检测] 检测到新消息，但接收功能已禁用，不恢复窗口")
-                else:
-                    # 检查是否在维护时间内
-                    if is_maintenance_time():
-                        debug("[闪烁检测] 检测到新消息，但当前是维护时间，不恢复窗口")
-                    else:
-                        info("检测到微信闪烁，开始收消息...")
-                        
-                        if wx_is_minimized:
-                            human_delay(200, 800)
-                            restore_wechat()
-                            wx_is_minimized = False
-                        
-                        process_receive_messages(instances)
+
+                if is_maintenance_time() or cs2_recording.is_set():
+                    receive_due_at = time.monotonic()
+                    continue
+                info("开始集中收取微信消息...")
+                if wx_is_minimized:
+                    human_delay(200, 800)
+                    restore_wechat()
+                process_receive_messages(instances)
 
                 # 切到文件传输助手 → 最小化
                 wx = wechat_instance.get_wechat()
@@ -952,7 +1017,7 @@ def start_instances(instances):
                         wx_is_minimized = True
 
                 # 连续空闲时，偶尔做一次长暂停（模拟人类去做别的事）
-                if idle_cycle_count > 0 and idle_cycle_count % random.randint(8, 20) == 0:
+                if not intervals and idle_cycle_count > 0 and idle_cycle_count % random.randint(8, 20) == 0:
                     pause = random.uniform(5, 15)
                     info(f"模拟人类空闲暂停 {pause:.0f}s...")
                     if not wx_is_minimized:

@@ -486,11 +486,14 @@ class LLMService:
             model = kwargs.get('model', self.config["model"])
             logger.info(f"使用模型: {model} 发送聊天请求")
 
-            response = self.client.chat.completions.create(
+            client = self.client
+            if 'timeout' in kwargs:
+                client = client.with_options(timeout=kwargs['timeout'], max_retries=0)
+            response = client.chat.completions.create(
                 model=model,
                 messages=messages,
                 temperature=kwargs.get('temperature', self.config["temperature"]),
-                max_tokens=self.config["max_token"]
+                max_tokens=kwargs.get('max_tokens', self.config["max_token"])
             )
 
             if not self._validate_response(response.model_dump()):

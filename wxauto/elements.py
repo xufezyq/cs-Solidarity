@@ -107,13 +107,19 @@ class WeChatBase:
     
 
 class ChatWnd(WeChatBase):
-    def __init__(self, who, language='cn'):
+    def __init__(self, who, language='cn', *, start_at_end=False):
         self.who = who
         self.language = language
         self.UiaAPI = uia.WindowControl(searchDepth=1, ClassName='ChatWnd', Name=who)
         self.editbox = self.UiaAPI.EditControl()
         self.C_MsgList = self.UiaAPI.ListControl()
-        self.GetAllMessage()
+        if start_at_end:
+            self._ensure_group_window()
+            # 首次监听、次日恢复时只定位末尾，不解析已经加载的聊天记录。
+            last = self.C_MsgList.GetLastChildControl()
+            self.lastmsgid = ''.join(map(str, last.GetRuntimeId())) if last else None
+        else:
+            self.GetAllMessage()
 
         self.savepic = False   # 该参数用于在自动监听的情况下是否自动保存聊天图片
 
@@ -232,6 +238,43 @@ class ChatWnd(WeChatBase):
         self.lastmsgid = msgs[-1][-1] if msgs else None
         return msgs
     
+    def _ensure_group_window(self):
+        """仅在独立群窗口被最小化时恢复，不切换前台或置顶。"""
+        hwnd = self.UiaAPI.NativeWindowHandle
+        if not hwnd:
+            raise RuntimeError('独立群窗口句柄不可用')
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+
+    def ReadGroupUpdates(self):
+        """按控件 ID 读取新增项，控件重建时从当前末尾重新开始。"""
+        self._ensure_group_window()
+        items = self.C_MsgList.GetChildren()
+        if not items:
+            if self.lastmsgid is not None:
+                raise RuntimeError('独立群窗口消息列表不可用')
+            return []
+        start = len(items)
+        if self.lastmsgid is None:
+            start = 0
+        else:
+            while start:
+                item_id = ''.join(map(str, items[start - 1].GetRuntimeId()))
+                if item_id == self.lastmsgid:
+                    break
+                start -= 1
+            if start == 0:
+                self.lastmsgid = ''.join(map(str, items[-1].GetRuntimeId()))
+                return []
+        if start == len(items):
+            return []
+        # 窗口刚恢复时布局可能还没更新。保留游标，避免按零宽坐标把群友误判为自己。
+        if any(item.BoundingRectangle.width() <= 0 for item in items[start:]):
+            return []
+        messages = self._getmsgs(items[start:], savepic=False)
+        self.lastmsgid = messages[-1].id
+        return messages
+
     def GetNewMessage(self, savepic=False):
         '''获取当前窗口中加载的新聊天记录
 

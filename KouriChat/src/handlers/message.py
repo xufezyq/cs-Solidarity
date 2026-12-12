@@ -32,7 +32,7 @@ logger = logging.getLogger('main')
 class MessageHandler:
     def __init__(self, root_dir, api_key, base_url, model, max_token, temperature,
                  max_groups, robot_name, prompt_content, image_handler, emoji_handler, memory_service,
-                 content_generator=None):
+                 content_generator=None, file_sender=None):
         self.root_dir = root_dir
         self.api_key = api_key
         self.model = model
@@ -41,6 +41,7 @@ class MessageHandler:
         self.max_groups = max_groups
         self.robot_name = robot_name
         self.prompt_content = prompt_content
+        self._file_sender = file_sender
 
         # 不再需要对话计数器，改为按时间总结
 
@@ -68,6 +69,8 @@ class MessageHandler:
             from core.wechat_instance import get_wechat
             self.wx = get_wechat()
         except Exception as e:
+            if file_sender is not None:
+                raise
             logger.warning(f"获取全局微信实例失败：{e}，将创建新实例")
             self.wx = WeChat()
 
@@ -447,7 +450,8 @@ class MessageHandler:
             return self.deepseek.get_response(message, user_id, self.prompt_content)
 
     def handle_user_message(self, content: str, chat_id: str, sender_name: str,
-                            username: str, is_group: bool = False, is_image_recognition: bool = False):
+                            username: str, is_group: bool = False, is_image_recognition: bool = False,
+                            dialogue=None, followup=None):
         """统一的消息处理入口"""
         try:
             logger.info(f"收到消息 - 来自: {sender_name}" + (" (群聊)" if is_group else ""))
@@ -491,14 +495,16 @@ class MessageHandler:
 
             # 无论消息中是否包含链接，都将消息添加到队列
             # 如果有链接，在队列处理过程中提取内容并替换
-            self._add_to_message_queue(content, chat_id, sender_name, username, is_group, is_image_recognition)
+            self._add_to_message_queue(content, chat_id, sender_name, username, is_group, is_image_recognition,
+                                       dialogue, followup)
 
         except Exception as e:
             logger.error(f"处理消息失败: {str(e)}", exc_info=True)
             return None
 
     def _add_to_message_queue(self, content: str, chat_id: str, sender_name: str,
-                              username: str, is_group: bool, is_image_recognition: bool):
+                              username: str, is_group: bool, is_image_recognition: bool,
+                              dialogue=None, followup=None):
         """添加消息到队列并设置定时器"""
         # 检测消息中是否包含链接，但不立即处理
         has_link = False
@@ -521,6 +527,8 @@ class MessageHandler:
                     'username': username,
                     'is_group': is_group,
                     'is_image_recognition': is_image_recognition,
+                    'dialogue': dialogue,
+                    'followup': followup,
                     'last_update': time.time(),
                     'has_link': has_link,  # 标记消息中是否包含链接
                     'urls': urls if has_link else [],  # 如果有链接，保存URL列表
@@ -531,6 +539,9 @@ class MessageHandler:
                 logger.info(f"[消息队列] 保存人设: {self.current_avatar}")
             else:
                 # 添加新消息到现有队列，后续消息不带时间戳
+                # 同一批有明确点名时，直接处理，无需等待模型判断。
+                if followup is None:
+                    self.message_queues[queue_key]['followup'] = None
                 self.message_queues[queue_key]['messages'].append(content)
                 self.message_queues[queue_key]['last_update'] = time.time()
                 self.message_queues[queue_key]['has_link'] = (has_link | self.message_queues[queue_key]['has_link'])
@@ -579,10 +590,22 @@ class MessageHandler:
                         f"[消息队列] 等待更多消息 - 用户: {sender_name}, 剩余时间: {self.QUEUE_TIMEOUT - (current_time - last_update):.1f}秒")
                     return
 
+                dialogue = queue_data.get('dialogue')
+                followup = queue_data.get('followup')
+                batch = list(queue_data['messages'])
+
+            # 判断期间释放队列锁，继续接收消息。若已有新批次，由新定时器处理。
+            accepted = followup is None or dialogue.is_followup(self.deepseek, followup, "；".join(batch))
+            with self.queue_lock:
+                if self.message_queues.get(queue_key) is not queue_data or queue_data['messages'] != batch:
+                    return
+
                 # 获取并清理队列数据
                 queue_data = self.message_queues.pop(queue_key)
                 if queue_key in self.queue_timers:
                     self.queue_timers.pop(queue_key)
+                if not accepted:
+                    return
 
                 messages = queue_data['messages']
                 chat_id = queue_data['chat_id']  # 使用保存的原始chat_id
@@ -634,7 +657,12 @@ class MessageHandler:
                 search_handled = self._check_time_reminder_and_search(processed_message, sender_name)
                 if search_handled:
                     logger.info(f"搜索需求已处理，直接回复")
-                    return self._handle_text_message(processed_message, chat_id, sender_name, username, is_group)
+                    result = self._handle_text_message(processed_message, chat_id, sender_name, username, is_group)
+                    if dialogue:
+                        dialogue.remember(sender_name, combined_message, result)
+                    self.current_avatar = original_avatar_name
+                    self.prompt_content = original_avatar_content
+                    return result
 
                 # 在处理消息前，如果启用了联网搜索，先检查是否需要联网搜索
                 search_results = None
@@ -673,6 +701,8 @@ class MessageHandler:
                             )
 
                 result = self._handle_text_message(processed_message, chat_id, sender_name, username, is_group)
+                if dialogue:
+                    dialogue.remember(sender_name, combined_message, result)
                 
                 # 恢复原始人设
                 self.current_avatar = original_avatar_name
@@ -734,6 +764,9 @@ class MessageHandler:
             from core import wechat_instance
             wechat_instance.send_message(message, chat_id, at=at, at_all=at_all)
         except Exception as e:
+            if self._file_sender is not None:
+                logger.error(f"[框架发送] 失败: {e}")
+                return
             logger.error(f"[框架发送] 失败: {e}，回退到直接发送")
             try:
                 # 检查是否是 Web 消息且 sync_to_wx=False，避免绕过拦截器
@@ -808,7 +841,7 @@ class MessageHandler:
                 try:
                     emoji_path = self.emoji_handler.get_emoji_for_emotion(emotion_type)
                     if emoji_path:
-                        self.wx.SendFiles(filepath=emoji_path, who=chat_id)
+                        self._send_emoji_file(emoji_path, chat_id)
                         logger.debug(f"已发送表情: {emotion_type}")
                         time.sleep(random.randint(1, 3))
                 except Exception as e:
@@ -832,11 +865,17 @@ class MessageHandler:
                 try:
                     emoji_path = self.emoji_handler.get_emoji_for_emotion(emotion_type)
                     if emoji_path:
-                        self.wx.SendFiles(filepath=emoji_path, who=chat_id)
+                        self._send_emoji_file(emoji_path, chat_id)
                         logger.debug(f"已发送表情: {emotion_type}")
                         time.sleep(random.randint(1, 3))
                 except Exception as e:
                     logger.error(f"发送表情失败 - {emotion_type}: {str(e)}")
+
+    def _send_emoji_file(self, filepath, chat_id):
+        if self._file_sender is not None:
+            self._file_sender(filepath, chat_id)
+        else:
+            self.wx.SendFiles(filepath=filepath, who=chat_id)
 
     def _send_raw_message(self, text: str, chat_id: str, at=None):
         """直接发送原始文本消息，保留所有换行符和格式

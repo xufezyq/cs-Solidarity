@@ -8,11 +8,14 @@ import threading
 import time
 import logging
 import json
+import random
 import re
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
+from core import wechat_instance
 from core.base_instance import BaseInstance
+from .group_dialogue import GroupDialogue
 
 root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 korichat_dir = os.path.join(root_dir, 'KouriChat')
@@ -35,6 +38,27 @@ class KoriChatInstance(BaseInstance):
         self.avatar_dir = config.get('avatar_dir', None)
         self.group_chat_config = config.get('group_chat_config', None)
         self.private_chat_config = config.get('private_chat_config', None)
+        self._random_reply_options = {
+            group['groupName']: group for group in self.group_chat_config or []
+            if group.get('replyMode') == 'random'
+        }
+        self._random_reply_until = {}
+        self.group_read_intervals = {}
+        self.group_read_hours = {}
+        self._dialogues = {}
+        for group, options in self._random_reply_options.items():
+            interval = options.get('listenIntervalSeconds', 0)
+            if type(interval) is int and interval > 0:
+                hours = options.get('listenHours', [8, 22])
+                if (isinstance(hours, list) and len(hours) == 2
+                        and all(type(h) is int for h in hours) and 0 <= hours[0] < hours[1] <= 24):
+                    self.group_read_intervals[group] = interval
+                    self.group_read_hours[group] = tuple(hours)
+                else:
+                    log.warning("[KoriChat] listenHours 无效，已关闭该群的主动读取")
+            duration = options.get('conversationSeconds', 120)
+            if type(duration) is int and duration > 0:
+                self._dialogues[group] = GroupDialogue(duration)
 
         self._initialized = False
         self._message_handler = None
@@ -44,7 +68,7 @@ class KoriChatInstance(BaseInstance):
         self._content_generator = None
         self._image_recognition_service = None
         self._auto_sender = None
-        self._wx = None
+        self.robot_name = ''
         self._processed_messages = OrderedDict()
         self._max_processed_messages = 1000
 
@@ -150,18 +174,6 @@ class KoriChatInstance(BaseInstance):
             )
             log.debug("[KoriChat] ImageRecognitionService 初始化完成")
 
-            robot_name = ""
-            try:
-                from core.wechat_instance import get_wechat
-                wx = get_wechat()
-                if wx and hasattr(wx, 'A_MyIcon') and wx.A_MyIcon:
-                    robot_name = wx.A_MyIcon.Name
-                    self._wx = wx
-                log.info(f"[KoriChat] 机器人名称：{robot_name}")
-            except Exception as e:
-                log.error(f"[KoriChat] 获取机器人名称失败：{e}")
-                robot_name = ""
-
             avatar_dir = os.path.join(korichat_dir, korichat_config.behavior.context.avatar_dir)
             prompt_path = os.path.join(avatar_dir, "avatar.md")
             prompt_content = ""
@@ -180,12 +192,13 @@ class KoriChatInstance(BaseInstance):
                 max_token=korichat_config.llm.max_tokens,
                 temperature=korichat_config.llm.temperature,
                 max_groups=korichat_config.behavior.context.max_groups,
-                robot_name=robot_name,
+                robot_name=self.robot_name,
                 prompt_content=prompt_content,
                 image_handler=self._image_handler,
                 emoji_handler=self._emoji_handler,
                 memory_service=self._memory_service,
-                content_generator=self._content_generator
+                content_generator=self._content_generator,
+                file_sender=lambda filepath, who: wechat_instance.send_file(filepath, who)
             )
             log.debug("[KoriChat] MessageHandler 初始化完成")
 
@@ -254,12 +267,8 @@ class KoriChatInstance(BaseInstance):
         try:
             robot_names = set()
 
-            from core.wechat_instance import get_wechat
-            wx = get_wechat()
-            if wx and hasattr(wx, 'A_MyIcon') and wx.A_MyIcon:
-                robot_name = wx.A_MyIcon.Name
-                if robot_name:
-                    robot_names.add(robot_name)
+            if self.robot_name:
+                robot_names.add(self.robot_name)
 
             if self._message_handler and hasattr(self._message_handler, 'robot_name'):
                 robot_name = self._message_handler.robot_name
@@ -301,6 +310,54 @@ class KoriChatInstance(BaseInstance):
         except Exception as e:
             log.error(f"[KoriChat] 检查@机器人失败：{e}")
             return False
+
+    def _sample_group_reply(self, chat_name, content):
+        if not isinstance(content, str) or not content.strip() or content.lstrip().startswith('/'):
+            return False
+        options = self._random_reply_options.get(chat_name, {})
+        probability = options.get('replyProbability', 0.1)
+        cooldown = options.get('replyCooldownSeconds', 300)
+        if type(probability) not in (int, float) or not 0 <= probability <= 1:
+            return False
+        if type(cooldown) is not int or cooldown < 0:
+            return False
+        now = time.monotonic()
+        if now < self._random_reply_until.get(chat_name, 0) or random.random() >= probability:
+            return False
+        self._random_reply_until[chat_name] = now + cooldown
+        return True
+
+    def _group_candidate(self, group, sender, content, config):
+        """明确指向本群机器人时直接回复，普通消息走语境判断或抽样。"""
+        if not isinstance(content, str) or not content.strip():
+            return None
+        text = content.strip()
+        names = [name for name in (self.robot_name, os.path.basename(config.avatar), *config.triggers) if name]
+        aliases = '|'.join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+        quote = re.match(r'^「([^：:\n]+)[：:][\s\S]*?」\s*(?:[-—\s]+\n)?', text)
+        if quote:
+            if quote[1].strip().casefold() not in {name.casefold() for name in names}:
+                return None
+            text = text[quote.end():].strip()
+        if '@' in text:
+            mention = re.search(rf'@(?:{aliases})(?=$|[\s，,。！？!?：:])', text, re.I) if aliases else None
+            if not mention or not config.enable_at_trigger:
+                return None
+            return (text[:mention.start()] + text[mention.end():]).strip(), None
+        if quote:
+            return text, None
+        for trigger in config.triggers:
+            if trigger and trigger in text:
+                return text.replace(trigger, '', 1).strip(), None
+        if text.startswith('/') or re.fullmatch(r'\[[^]]+\]', text):
+            return None
+        dialogue = self._dialogues.get(group)
+        turn = dialogue.recent_turn() if dialogue else None
+        if turn:
+            return (text, turn) if turn.sender == sender else None
+        if self._sample_group_reply(group, text):
+            return text, None
+        return None
 
     def handle_message(self, chat_name: str, message):
         """处理接收到的消息（由框架调用）"""
@@ -346,6 +403,7 @@ class KoriChatInstance(BaseInstance):
                     self._processed_messages.popitem(last=False)
 
             is_group = (sender != chat_name)
+            dialogue = followup = None
             log.debug(f"判断: chat_name={chat_name}, sender={sender}, is_group={is_group}")
 
             if is_group:
@@ -370,9 +428,15 @@ class KoriChatInstance(BaseInstance):
                     log.debug("[KoriChat] 群聊配置为回复所有模式，不需要@机器人")
                 elif getattr(message, 'from_web', False):
                     log.debug("[KoriChat] Web 消息，跳过触发检查")
+                elif reply_mode == 'random':
+                    candidate = self._group_candidate(chat_name, sender, content, group_config)
+                    if not candidate or not candidate[0]:
+                        return
+                    content, followup = candidate
+                    dialogue = self._dialogues.get(chat_name)
                 else:
                     # 检查 @机器人 或 trigger 关键词
-                    triggered_by_at = self._is_at_robot(content)
+                    triggered_by_at = isinstance(content, str) and '@' in content and self._is_at_robot(content)
                     triggered_by_keyword = False
                     matched_trigger = None
 
@@ -440,7 +504,8 @@ class KoriChatInstance(BaseInstance):
                     self._message_handler.handle_user_message(
                         content=content, chat_id=chat_name,
                         sender_name=sender, username=sender,
-                        is_group=is_group, is_image_recognition=False
+                        is_group=is_group, is_image_recognition=False,
+                        dialogue=dialogue, followup=followup
                     )
                     log.debug(f"[KoriChat] 消息处理完成：{chat_name} (群聊：{is_group})")
                 finally:

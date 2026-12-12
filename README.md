@@ -185,6 +185,7 @@ python main.py
 | `enable_send` | bool | `true` | 是否允许发送消息 |
 | `enable_receive` | bool | `true` | 是否允许接收消息（处理消息）；当前示例配置为 `false` |
 | `enable_flash_detect` | bool | `true` | 是否检测新消息（闪烁检测）；当前示例配置为 `false` |
+| `receive_batch_seconds` | int | `0` | 首次检测到微信未读后，等待多少秒再集中读取。仓库配置为 `30`，设为 `0` 则立即读取。期间如因发送打开微信，可顺便收取。 |
 | `maintenance` | object | - | 维护时间配置 |
 | `maintenance.start_hour` | int | `0` | 维护开始小时 |
 | `maintenance.start_minute` | int | `15` | 维护开始分钟 |

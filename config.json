@@ -4,6 +4,7 @@
   "enable_send": true,
   "enable_receive": true,
   "enable_flash_detect": true,
+  "receive_batch_seconds": 30,
   "maintenance": {
     "start_hour": 0,
     "start_minute": 15,

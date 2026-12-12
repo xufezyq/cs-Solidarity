@@ -14,7 +14,12 @@
       "avatar": "data/avatars/MONO",
       "triggers": ["MONO", "mono", "Mono", "莫诺"],
       "enableAtTrigger": true,
-      "replyMode": "at_only"
+      "replyMode": "random",
+      "replyProbability": 0.1,
+      "replyCooldownSeconds": 300,
+      "listenIntervalSeconds": 60,
+      "listenHours": [8, 22],
+      "conversationSeconds": 120
     },
     {
       "groupName": "代号粽",
