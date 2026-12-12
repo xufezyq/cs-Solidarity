@@ -16,7 +16,7 @@ class GroupDialogueTests(unittest.TestCase):
     def setUp(self):
         self.bot = KoriChatInstance({"group_chat_config": [
             {"groupName": "group", "replyMode": "random", "listenIntervalSeconds": 60,
-             "listenHours": [8, 22],
+             "listenHours": [8, 24],
              "replyProbability": 0.1, "replyCooldownSeconds": 300, "conversationSeconds": 120},
             {"groupName": "other", "replyMode": "at_only"},
         ]})
@@ -28,7 +28,7 @@ class GroupDialogueTests(unittest.TestCase):
 
     def test_mentions_and_random_cooldown(self):
         self.assertEqual(self.bot.group_read_intervals, {"group": 60})
-        self.assertEqual(self.bot.group_read_hours, {"group": (8, 22)})
+        self.assertEqual(self.bot.group_read_hours, {"group": (8, 24)})
         with patch("instances.kori_chat.random.random", side_effect=[0.8, 0.01, 0.05]), \
                 patch("instances.kori_chat.time.monotonic", return_value=100) as clock:
             for text in ("@Bob 你看莫诺", "「Bob：在吗」\n我在", "/help", "[图片]"):
@@ -127,8 +127,8 @@ class GroupInboxTests(unittest.TestCase):
                 patch('wxauto.wxauto.win32gui.ShowWindow') as show, \
                 patch('core.wechat_instance.datetime') as current, \
                 patch('core.wechat_instance.time.monotonic', return_value=0) as clock:
-            current.now.return_value = datetime(2026, 12, 12, 21, 58)
-            inbox = wechat_instance.GroupInbox(wx, {"group": 60}, {"group": (8, 22)})
+            current.now.return_value = datetime(2026, 12, 12, 23, 58)
+            inbox = wechat_instance.GroupInbox(wx, {"group": 60}, {"group": (8, 24)})
             inbox.poll()
             reader = wx.group_readers["group"]
             self.assertEqual(reader.lastmsgid, "1")
@@ -136,11 +136,12 @@ class GroupInboxTests(unittest.TestCase):
             clock.return_value = 59
             inbox.poll()
             reader.ReadGroupUpdates.assert_not_called()
+            current.now.return_value = datetime(2026, 12, 12, 23, 59)
             clock.return_value = 60
             inbox.poll()
             reader.ReadGroupUpdates.assert_called_once()
 
-            current.now.return_value = datetime(2026, 12, 12, 22)
+            current.now.return_value = datetime(2026, 12, 13, 0)
             lookup.reset_mock()
             self.assertEqual(wechat_instance._read_send_updates(wx, "group", ["old"]), [])
             self.assertEqual(wechat_instance._read_send_updates(wx, "other", ["ok"]), ["ok"])
