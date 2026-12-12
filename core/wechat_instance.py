@@ -6,7 +6,6 @@ import threading
 import random
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 import win32api
 from collections import OrderedDict
 from wxauto import WeChat
@@ -126,17 +125,10 @@ def _filter_new_message_map(newmessages, source='receive'):
     return filtered
 
 
-def _scan_unread(wx):
-    inbox = getattr(wx, 'group_inbox', None)
-    if inbox:
-        inbox.sync_schedule()
-    return wx.GetAllNewMessage()
-
-
 def _capture_before_send(wx, group):
     """调用方持有发送锁。保留全局扫描顺手读到的其他会话消息。"""
     try:
-        unread = _scan_unread(wx) or {}
+        unread = wx.GetAllNewMessage() or {}
     except Exception as exc:
         log.debug(f"预捕获失败（非致命）: {exc}")
         unread = {}
@@ -144,30 +136,7 @@ def _capture_before_send(wx, group):
         for chat, messages in unread.items():
             if chat != group and messages:
                 _pre_caught_other_chats.setdefault(chat, []).extend(messages)
-    return _read_send_updates(wx, group, unread.get(group, []))
-
-
-def _read_send_updates(wx, group, fallback):
-    # 两个窗口会给同一条消息分配不同的 UIA ID。监听正常时统一使用独立窗口的游标。
-    inbox = getattr(wx, 'group_inbox', None)
-    if inbox:
-        inbox.sync_schedule()
-    readers = getattr(wx, 'group_readers', None)
-    if isinstance(readers, dict) and group in readers:
-        if readers[group] is None:
-            # 白天首次绑定前可能恰好有发送任务，保留主窗口在发送期间捕获的消息。
-            return fallback if inbox and inbox.active_dates.get(group) else []
-        try:
-            updates = readers[group].ReadGroupUpdates()
-            if any(_is_user_message(msg) for msg in fallback) and not any(_is_user_message(msg) for msg in updates):
-                # 主窗口已有新消息，独立窗口却未更新。保留本次捕获并重新绑定游标。
-                readers.pop(group, None)
-                return fallback
-            return updates
-        except Exception as exc:
-            readers.pop(group, None)
-            log.warning("发送期间群窗口读取失败，改用主窗口捕获 (%s)", type(exc).__name__)
-    return fallback
+    return unread.get(group, [])
 
 
 def take_pre_caught_messages():
@@ -175,67 +144,6 @@ def take_pre_caught_messages():
         caught = _pre_caught_other_chats.copy()
         _pre_caught_other_chats.clear()
     return _filter_new_message_map(caught, source='send-pre-other-chats')
-
-
-class GroupInbox:
-    """主线程定期读独立群窗口。读取失败后暂时交回普通未读扫描。"""
-
-    def __init__(self, wx, intervals, hours=None):
-        self.wx = wx
-        self.intervals = intervals
-        self.hours = hours or {}
-        self.active_dates = {}
-        self.next_read = {}
-        if self.hours:
-            wx.group_inbox = self
-            self.sync_schedule()
-
-    def sync_schedule(self):
-        """只更新内存。None 占位让普通未读扫描也跳过休息中或待重新绑定的群。"""
-        now = datetime.now()
-        for group, (start, end) in self.hours.items():
-            active_date = now.date() if start <= now.hour < end else None
-            if group not in self.active_dates or self.active_dates[group] != active_date:
-                self.active_dates[group] = active_date
-                self.wx.group_readers[group] = None
-                self.next_read.pop(group, None)
-
-    def poll(self):
-        updates = {}
-        self.sync_schedule()
-        now = time.monotonic()
-        for group, seconds in self.intervals.items():
-            if group in self.hours and self.active_dates[group] is None:
-                continue
-            if now < self.next_read.get(group, 0):
-                continue
-            with _send_op_lock:
-                try:
-                    reader = self.wx.group_readers.get(group)
-                    if reader is None or not reader.UiaAPI.Exists(maxSearchSeconds=0.1):
-                        self.wx.OpenGroupReader(group)
-                        log.info("独立群窗口已绑定，轮询间隔 %s 秒", seconds)
-                    else:
-                        messages = reader.ReadGroupUpdates()
-                        if messages:
-                            updates[group] = messages
-                    self.next_read[group] = time.monotonic() + seconds
-                except Exception as exc:
-                    self.wx.group_readers.pop(group, None)
-                    self.next_read[group] = time.monotonic() + max(60, seconds)
-                    log.warning("群窗口读取失败，暂用未读通知，稍后重试 (%s)", type(exc).__name__)
-        return _filter_new_message_map(updates, source='group-window')
-
-    def only_watched_unread(self):
-        self.sync_schedule()
-        if not self.intervals or not self.wx.group_readers:
-            return False
-        try:
-            with _send_op_lock:
-                unread = self.wx.GetSessionList(newmessage=True)
-            return bool(unread) and self.wx.group_readers.keys() >= unread.keys()
-        except Exception:
-            return False
 
 
 def _get_main():
@@ -446,7 +354,6 @@ def _patch_wxauto_human_behavior():
         # ============================================================
         try:
             import wxauto.wxauto as wxmod
-            import wxauto.elements as elmod
             from wxauto.utils import FindWindow
             import win32gui
 
@@ -463,16 +370,7 @@ def _patch_wxauto_human_behavior():
                         win32gui.SetForegroundWindow(self.HWND)
                     time.sleep(random.uniform(0.05, 0.15))
 
-            def _safe_chatwnd_show(self):
-                with _wx_show_lock:
-                    self.HWND = FindWindow(name=self.who, classname='ChatWnd')
-                    win32gui.ShowWindow(self.HWND, 1)
-                    if not _is_cs2_recording():
-                        win32gui.SetForegroundWindow(self.HWND)
-                    time.sleep(random.uniform(0.05, 0.15))
-
             wxmod.WeChat._show = _safe_show
-            elmod.ChatWnd._show = _safe_chatwnd_show
             log.info("wxauto._show 已替换为安全版本（操作锁 + 无 TOPMOST）")
         except Exception as e:
             log.warning(f"wxauto._show 注入失败: {e}")
@@ -588,8 +486,7 @@ def _send_to_chat(group, send, *, file=False, wait_for_self=False):
             if target is not None:
                 if not wait_for_self or error or before is None:
                     human_delay(400, 1000)
-                updates = _capture_during_send(target, before, wait_for_self and not error)
-                captured.extend(_read_send_updates(wx, group, updates))
+                captured.extend(_capture_during_send(target, before, wait_for_self and not error))
 
             if error is not None:
                 if file:
@@ -605,19 +502,20 @@ def _send_to_chat(group, send, *, file=False, wait_for_self=False):
             main._is_sending = main._sending_count > 0
 
 
-def send_message(message, group, at=None, at_all=False, *, before_submit=None):
+def send_message(message, group, at=None, at_all=False, *, before_submit=None, on_sent=None):
     """单条消息与批量消息共用目标校验和 @ 处理。"""
-    return _send_texts([message], group, at, at_all, single=True, before_submit=before_submit)
+    return _send_texts([message], group, at, at_all, single=True,
+                       before_submit=before_submit, on_sent=on_sent)
 
 
-def send_messages(messages, group, at=None, at_all=False):
+def send_messages(messages, group, at=None, at_all=False, *, on_sent=None):
     """整批绑定到同一个输入框，仅第一条带 @。"""
     if isinstance(messages, str):
         messages = [messages]
-    return _send_texts(messages, group, at, at_all, single=False)
+    return _send_texts(messages, group, at, at_all, single=False, on_sent=on_sent)
 
 
-def _send_texts(messages, group, at, at_all, *, single, before_submit=None):
+def _send_texts(messages, group, at, at_all, *, single, before_submit=None, on_sent=None):
     if not messages:
         return []
     first = messages[0]
@@ -639,6 +537,9 @@ def _send_texts(messages, group, at, at_all, *, single, before_submit=None):
                 time.sleep(random.uniform(0.5, 2.0))
             target.send_text(text, at if index == 0 else None, at_all if index == 0 else False,
                              before_submit=before_submit)
+        # 主线程提交整批文本后再记录对话，早于分发发送期间捕获的追问。
+        if on_sent is not None:
+            on_sent("\n".join(texts))
 
     return _send_to_chat(group, send, wait_for_self=single)
 
@@ -692,7 +593,7 @@ def get_new_messages():
             human_delay(500, 2000)
             # 互斥锁：确保收消息时不会有其他线程同时执行 ChatWith
             with _send_op_lock:
-                msgs = _scan_unread(wx)
+                msgs = wx.GetAllNewMessage()
             human_delay(200, 600)
             filtered = _filter_new_message_map(msgs, source='receive')
             if msgs != filtered:

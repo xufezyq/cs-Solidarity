@@ -180,6 +180,11 @@ def GetAllWindowExs(HWND):
         HWND, lambda hwnd, param: param.append([hwnd, win32gui.GetClassName(hwnd), GetText(hwnd)]),  handles)
     return handles
 
+def chat_title_matches(title, name):
+    """主窗口标题可在完整群名后附带人数。"""
+    return title == name or bool(re.fullmatch(re.escape(name) + r'\s*\(\d+\)', title or ''))
+
+
 def FindWindow(classname=None, name=None) -> int:
     return win32gui.FindWindow(classname, name)
 

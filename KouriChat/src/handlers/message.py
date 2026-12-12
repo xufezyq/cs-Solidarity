@@ -7,6 +7,7 @@
 - 多媒体消息处理
 """
 import logging
+from functools import partial
 import threading
 import time
 import re
@@ -654,12 +655,12 @@ class MessageHandler:
 
                 # 检查合并后的消息是否包含时间提醒和联网搜索需求
                 # 如果已处理搜索需求，则不需要继续处理消息
+                on_sent = partial(dialogue.remember, sender_name, combined_message) if dialogue else None
                 search_handled = self._check_time_reminder_and_search(processed_message, sender_name)
                 if search_handled:
                     logger.info(f"搜索需求已处理，直接回复")
-                    result = self._handle_text_message(processed_message, chat_id, sender_name, username, is_group)
-                    if dialogue:
-                        dialogue.remember(sender_name, combined_message, result)
+                    result = self._handle_text_message(processed_message, chat_id, sender_name, username,
+                                                       is_group, on_sent=on_sent)
                     self.current_avatar = original_avatar_name
                     self.prompt_content = original_avatar_content
                     return result
@@ -700,9 +701,8 @@ class MessageHandler:
                                 reminder_type=reminder_type
                             )
 
-                result = self._handle_text_message(processed_message, chat_id, sender_name, username, is_group)
-                if dialogue:
-                    dialogue.remember(sender_name, combined_message, result)
+                result = self._handle_text_message(processed_message, chat_id, sender_name, username,
+                                                   is_group, on_sent=on_sent)
                 
                 # 恢复原始人设
                 self.current_avatar = original_avatar_name
@@ -745,7 +745,7 @@ class MessageHandler:
         text = re.sub(r'\s*</用户>', '', text)
         return text.strip()
 
-    def _send_via_framework(self, message: str, chat_id: str, at=None, at_all=False):
+    def _send_via_framework(self, message: str, chat_id: str, at=None, at_all=False, *, on_sent=None):
         """通过主框架的 wechat_instance 发送消息（带完整保护）
 
         使用 wechat_instance.send_message 而不是直接调用 wx.SendMsg，
@@ -762,7 +762,7 @@ class MessageHandler:
         """
         try:
             from core import wechat_instance
-            wechat_instance.send_message(message, chat_id, at=at, at_all=at_all)
+            wechat_instance.send_message(message, chat_id, at=at, at_all=at_all, on_sent=on_sent)
         except Exception as e:
             if self._file_sender is not None:
                 logger.error(f"[框架发送] 失败: {e}")
@@ -782,7 +782,7 @@ class MessageHandler:
             except Exception as e2:
                 logger.error(f"[直接发送] 也失败: {e2}")
 
-    def _send_message_with_dollar(self, reply, chat_id, at=None):
+    def _send_message_with_dollar(self, reply, chat_id, at=None, *, on_sent=None):
         """以$为分隔符分批发送回复
 
         使用 wechat_instance.send_messages 批量发送文本，避免每条消息之间窗口被最小化。
@@ -824,9 +824,12 @@ class MessageHandler:
                 try:
                     from core import wechat_instance
                     # @ 只在第一条消息生效
-                    wechat_instance.send_messages(text_parts, chat_id, at=at)
+                    wechat_instance.send_messages(text_parts, chat_id, at=at, on_sent=on_sent)
                     logger.debug(f"批量发送 {len(text_parts)} 条消息到 {chat_id}")
                 except Exception as e:
+                    if on_sent is not None:
+                        logger.error(f"[群聊回复] 批量发送失败，停止本次回复: {e}")
+                        return
                     logger.error(f"[批量发送] 失败: {e}，回退到逐条发送")
                     for i, tp in enumerate(text_parts):
                         try:
@@ -857,7 +860,7 @@ class MessageHandler:
                 clean_reply = clean_reply.replace(f'[{tag}]', '')
 
             if clean_reply.strip():
-                self._send_via_framework(clean_reply.strip(), chat_id, at=at)
+                self._send_via_framework(clean_reply.strip(), chat_id, at=at, on_sent=on_sent)
                 logger.debug(f"发送消息: {clean_reply[:20]}...")
 
             # 发送表情
@@ -931,7 +934,7 @@ class MessageHandler:
             # 使用正常的消息发送方式
             self._send_message_with_dollar(reply, chat_id, at=at)
 
-    def _handle_text_message(self, content, chat_id, sender_name, username, is_group):
+    def _handle_text_message(self, content, chat_id, sender_name, username, is_group, *, on_sent=None):
         """处理普通文本消息"""
         # 检查是否是命令
         command = None
@@ -965,7 +968,7 @@ class MessageHandler:
             self._send_command_response(command, reply, chat_id, at=at_list)
         else:
             # 否则使用正常的消息发送方式
-            self._send_message_with_dollar(reply, chat_id, at=at_list)
+            self._send_message_with_dollar(reply, chat_id, at=at_list, on_sent=on_sent)
 
         # 异步保存消息记录
         # 保存实际用户发送的内容，群聊中保留发送者信息

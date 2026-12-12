@@ -752,7 +752,7 @@ def start_instances(instances):
 
     # 拦截 wechat_instance.send_message（所有消息发往微信的唯一出口）
     _orig_wx_send = wechat_instance.send_message
-    def _intercepted_wx_send(message, group, at=None, at_all=False, *, before_submit=None):
+    def _intercepted_wx_send(message, group, at=None, at_all=False, *, before_submit=None, on_sent=None):
         global _on_message_interceptor, _current_processing_instance
         # 确定发送实例名：_current_processing_instance → _web_processing_instances → "wechat"
         src = _current_processing_instance or _web_processing_instances.get(group) or "wechat"
@@ -782,12 +782,12 @@ def start_instances(instances):
             at = None
             at_all = False
         return send_on_main(_orig_wx_send, group, message, at=at, at_all=at_all,
-                            before_submit=before_submit)
+                            before_submit=before_submit, on_sent=on_sent)
     wechat_instance.send_message = _intercepted_wx_send
 
     # 同时拦截 send_messages（批量发送，KoriChat 的 $ 分割回复走此路径）
     _orig_wx_sends = wechat_instance.send_messages
-    def _intercepted_wx_sends(messages, group, at=None, at_all=False):
+    def _intercepted_wx_sends(messages, group, at=None, at_all=False, *, on_sent=None):
         global _on_message_interceptor, _current_processing_instance
         src = _current_processing_instance or _web_processing_instances.get(group) or "wechat"
         if _on_message_interceptor:
@@ -811,13 +811,13 @@ def start_instances(instances):
             # Web 来源的消息不 @
             at = None
             at_all = False
-        return send_on_main(_orig_wx_sends, group, messages, at=at, at_all=at_all)
+        return send_on_main(_orig_wx_sends, group, messages, at=at, at_all=at_all, on_sent=on_sent)
     wechat_instance.send_messages = _intercepted_wx_sends
 
     wx = None if MOCK_SEND else wechat_instance.get_wechat()
     for name, inst in instances:
         if isinstance(inst, BaseInstance):
-            if hasattr(inst, 'group_read_intervals'):
+            if hasattr(inst, 'robot_name'):
                 inst.robot_name = getattr(wx, 'nickname', '')
             threading.Thread(target=inst.start, daemon=True).start()
             info(f"实例 {name} ({type(inst).__name__}) 已启动")
@@ -831,12 +831,6 @@ def start_instances(instances):
             time.sleep(1)
 
     # 启动时先切换到文件传输助手，然后最小化
-    intervals = {}
-    hours = {}
-    for _, inst in instances:
-        intervals.update(getattr(inst, 'group_read_intervals', {}))
-        hours.update(getattr(inst, 'group_read_hours', {}))
-    group_inbox = wechat_instance.GroupInbox(wx, intervals, hours)
     if wx:
         try:
             with _send_op_lock:
@@ -917,10 +911,6 @@ def start_instances(instances):
             for chat_name, messages in wechat_instance.take_pre_caught_messages().items():
                 dispatch_caught(chat_name, messages, instances)
 
-            if ENABLE_RECEIVE and not cs2_recording.is_set() and not is_maintenance_time():
-                for chat_name, messages in group_inbox.poll().items():
-                    dispatch_caught(chat_name, messages, instances)
-
             # ── 第二步：闪烁检测 → 收消息 ──
             # 此时所有 ChatWith 都已完成，闪烁状态干净
             current_interval = random_poll_interval(poll_base, poll_jitter)
@@ -962,7 +952,7 @@ def start_instances(instances):
                 receive_due_at = None
                 continue
             receive_now = time.monotonic()
-            if receive_due_at is None and detect_flash() and not group_inbox.only_watched_unread():
+            if receive_due_at is None and detect_flash():
                 receive_due_at = receive_now + RECEIVE_BATCH_SECONDS
             idle_cycle_count += 1
 

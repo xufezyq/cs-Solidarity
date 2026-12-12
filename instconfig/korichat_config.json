@@ -17,8 +17,6 @@
       "replyMode": "random",
       "replyProbability": 0.1,
       "replyCooldownSeconds": 300,
-      "listenIntervalSeconds": 60,
-      "listenHours": [8, 24],
       "conversationSeconds": 120
     },
     {

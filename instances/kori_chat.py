@@ -43,19 +43,8 @@ class KoriChatInstance(BaseInstance):
             if group.get('replyMode') == 'random'
         }
         self._random_reply_until = {}
-        self.group_read_intervals = {}
-        self.group_read_hours = {}
         self._dialogues = {}
         for group, options in self._random_reply_options.items():
-            interval = options.get('listenIntervalSeconds', 0)
-            if type(interval) is int and interval > 0:
-                hours = options.get('listenHours', [8, 22])
-                if (isinstance(hours, list) and len(hours) == 2
-                        and all(type(h) is int for h in hours) and 0 <= hours[0] < hours[1] <= 24):
-                    self.group_read_intervals[group] = interval
-                    self.group_read_hours[group] = tuple(hours)
-                else:
-                    log.warning("[KoriChat] listenHours 无效，已关闭该群的主动读取")
             duration = options.get('conversationSeconds', 120)
             if type(duration) is int and duration > 0:
                 self._dialogues[group] = GroupDialogue(duration)
@@ -343,12 +332,13 @@ class KoriChatInstance(BaseInstance):
             mention = re.search(rf'@(?:{aliases})(?=$|[\s，,。！？!?：:])', text, re.I) if aliases else None
             if not mention or not config.enable_at_trigger:
                 return None
-            return (text[:mention.start()] + text[mention.end():]).strip(), None
+            # 只发 @ 或只喊名字也算点名，不能剥成空消息。
+            return (text[:mention.start()] + text[mention.end():]).strip() or text, None
         if quote:
             return text, None
         for trigger in config.triggers:
             if trigger and trigger in text:
-                return text.replace(trigger, '', 1).strip(), None
+                return text.replace(trigger, '', 1).strip() or text, None
         if text.startswith('/') or re.fullmatch(r'\[[^]]+\]', text):
             return None
         dialogue = self._dialogues.get(group)
