@@ -18,7 +18,7 @@
 | `steam/`、`cs2_platforms/` | Steam API 和 CS2 平台战绩 |
 | `agent/`、`web/`、`shared/` | 项目的远程管理 Agent、Web 面板和通信协议 |
 | `KouriChat/` | 聊天系统和人设 |
-| `Plugins/`、`wxauto/`、`pywechat/` | 插件和内置依赖，修改前核对实际调用路径 |
+| `Plugins/`、`wxauto/` | 插件和内置依赖，修改前核对实际调用路径 |
 
 部署和启动按项目说明及运维文档执行。启动有外部副作用，仅在任务确有需要时启动相关服务。`11029` 是远程管理部署示例端口，实际以启动参数和配置为准。[项目说明](README.md) · [文档索引](docs/README.md) · [远程管理运维](web/OPS.md)
 

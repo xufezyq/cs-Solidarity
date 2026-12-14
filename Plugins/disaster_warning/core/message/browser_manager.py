@@ -37,7 +37,6 @@ class BrowserManager:
         self.pool_size = pool_size
         self._browser: Browser | None = None
         self._playwright = None
-        self._context = None  # 保存 context 引用（CDP 模式需要）
         self._page_pool: asyncio.Queue = asyncio.Queue(maxsize=pool_size)
         self._semaphore = asyncio.Semaphore(pool_size)  # 并发控制
         self._page_creation_lock = asyncio.Lock()  # 页面创建锁,防止并发创建超出池大小
@@ -118,64 +117,6 @@ class BrowserManager:
                 if i == 0:
                     raise
                 break
-
-    async def _initialize_remote_page_pool(self):
-        """初始化远程浏览器的页面池（兼容 browserless CDP）"""
-        try:
-            # browserless CDP：必须使用默认 context
-            contexts = self._browser.contexts
-            logger.debug(f"[灾害预警] 发现 {len(contexts)} 个现有 context")
-
-            if contexts:
-                # 使用第一个 context（browserless 的默认 context）
-                self._context = contexts[0]
-                logger.debug("[灾害预警] 使用现有 context")
-            else:
-                # 没有现有 context，创建新的
-                logger.debug("[灾害预警] 创建新 context")
-                self._context = await asyncio.wait_for(
-                    self._browser.new_context(
-                        viewport={"width": 800, "height": 800},
-                        device_scale_factor=2,
-                    ),
-                    timeout=15.0,
-                )
-
-            # 从 context 创建页面
-            for i in range(self.pool_size):
-                try:
-                    page = await asyncio.wait_for(
-                        self._context.new_page(), timeout=10.0
-                    )
-                    await self._page_pool.put(page)
-                    logger.debug(f"[灾害预警] 页面 {i + 1}/{self.pool_size} 已创建")
-                except asyncio.TimeoutError:
-                    logger.error(f"[灾害预警] 创建页面 {i + 1} 超时")
-                    if i == 0:
-                        raise
-                    break
-                except Exception as e:
-                    logger.error(f"[灾害预警] 创建页面 {i + 1} 失败: {e}")
-                    if i == 0:
-                        raise
-                    break
-
-            # 检查是否至少有一个页面可用
-            if self._page_pool.qsize() == 0:
-                raise RuntimeError("无法创建任何可用页面")
-
-            logger.info(
-                f"[灾害预警] 远程浏览器页面池初始化完成，可用页面: {self._page_pool.qsize()}"
-            )
-
-        except asyncio.TimeoutError:
-            logger.error("[灾害预警] 远程浏览器页面池初始化超时")
-            raise RuntimeError(
-                "远程浏览器页面池初始化超时，请检查网络或增加 browserless 超时设置"
-            )
-        except Exception as e:
-            logger.error(f"[灾害预警] 远程浏览器页面池初始化失败: {e}")
-            raise
 
     async def render_card(
         self,

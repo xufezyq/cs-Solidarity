@@ -17,10 +17,8 @@ import json
 import logging
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple
-import random
 from src.services.ai.llm_service import LLMService
 from data.config import config
-import re
 
 logger = logging.getLogger('main')
 
@@ -476,52 +474,6 @@ class ContentGenerator:
         """生成角色的购物清单"""
         return self._generate_content_wrapper('shopping', avatar_name, user_id, 8, save_to_file)
 
-    def _clean_text(self, content: str, content_type: str = None) -> list:
-        """
-        清理文本，移除特殊字符和表情符号
-
-        Args:
-            content: 原始内容
-            content_type: 内容类型，如 'diary'，用于应用特定的清洗规则
-
-        Returns:
-            list: 清理后的行列表
-        """
-        if not content or not content.strip():
-            return []
-
-        # 移除可能存在的多余空行和特殊字符
-        lines = []
-
-        # 日记类型使用严格清洗，其他类型保留原有格式
-        if content_type == 'diary':
-            # 日记使用严格清洗
-            for line in content.split('\n'):
-                # 清理每行内容
-                line = line.strip()
-                # 移除特殊字符和表情符号
-                line = re.sub(r'\[.*?\]', '', line)  # 移除表情标签
-                line = re.sub(r'[^\w\s\u4e00-\u9fff，。！？、：；""''（）【】《》\n]', '', line)  # 只保留中文、英文、数字和基本标点
-                if line:
-                    lines.append(line)
-        else:
-            # 非日记类型保留原有格式和换行
-            # 先将/n替换为临时标记，以便在分割行后保留用户自定义的换行
-            content_with_markers = content.replace('/n', '{{NEWLINE}}')
-
-            for line in content_with_markers.split('\n'):
-                # 只移除表情标签，保留其他格式
-                line = re.sub(r'\[.*?\]', '', line)  # 移除表情标签
-                # 不去除行首尾空白，保留原始格式
-                # 将临时标记还原为/n，以便在后续处理中转换为真正的换行符
-                line = line.replace('{{NEWLINE}}', '/n')
-                # 过滤掉$字符，防止消息被分割
-                line = line.replace('$', '')
-                line = line.replace('＄', '')  # 全角$符号
-                lines.append(line)
-
-        return lines
-
     def _format_content(self, content: str, content_type: str = None, avatar_name: str = None) -> str:
         """
         格式化内容，确保内容完整且格式正确
@@ -539,56 +491,6 @@ class ContentGenerator:
 
         return self._format_content_with_paragraphs(content, content_type)
 
-    def _format_diary_content_with_sentences(self, content: str, avatar_name: str) -> str:
-        """
-        使用基于句子的方式格式化日记内容
-
-        Args:
-            content: 原始内容
-            avatar_name: 角色名称
-
-        Returns:
-            str: 格式化后的内容
-        """
-        lines = self._clean_text(content, 'diary')
-        if not lines:
-            return ""
-
-        # 合并所有行为一个段落
-        formatted_content = ' '.join(lines)
-
-        # 确保标题和内容之间有一个空行
-        if formatted_content.startswith(f"{avatar_name}小日记"):
-            parts = formatted_content.split('\n', 1)
-            if len(parts) > 1:
-                formatted_content = f"{parts[0]}\n\n{parts[1]}"
-
-        # 将内容按句子分割
-        sentences = re.split(r'([。！？])', formatted_content)
-
-        # 重新组织内容，每3-5句话一行
-        formatted_lines = []
-        current_line = []
-        sentence_count = 0
-
-        for i in range(0, len(sentences), 2):
-            if i + 1 < len(sentences):
-                sentence = sentences[i] + sentences[i + 1]
-            else:
-                sentence = sentences[i]
-
-            current_line.append(sentence)
-            sentence_count += 1
-
-            # 每3-5句话换行
-            if sentence_count >= random.randint(3, 5) or i + 2 >= len(sentences):
-                formatted_lines.append(''.join(current_line))
-                current_line = []
-                sentence_count = 0
-
-        # 合并所有行
-        return '\n'.join(formatted_lines)
-
     def _format_content_with_paragraphs(self, content: str, content_type: str) -> str:
         """
         保留原始换行符的格式化方法，适用于非日记内容
@@ -600,10 +502,7 @@ class ContentGenerator:
         Returns:
             str: 格式化后的内容
         """
-        content = content
-        content = content.replace('$', ',')
-        content = content.replace('＄', ',')
-        return content
+        return content.replace('$', ',').replace('＄', ',')
 
     def _format_diary_content(self, content: str, avatar_name: str) -> str:
         """格式化日记内容（兼容旧版本）"""
