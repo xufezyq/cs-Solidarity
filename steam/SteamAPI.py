@@ -1,5 +1,8 @@
 import requests
 import json
+import logging
+
+log = logging.getLogger(__name__)
 
 # 禁用SSL警告（可选，避免控制台输出警告信息）
 requests.packages.urllib3.disable_warnings(requests.packages.urllib3.exceptions.InsecureRequestWarning)
@@ -122,14 +125,11 @@ class SteamAPI:
             response.raise_for_status()
             data = response.json()
             return data["friendslist"].get("friends", [])
-        except requests.exceptions.Timeout:
-            print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
-            return None
         except requests.exceptions.RequestException as e:
-            print(f"获取好友列表请求错误：{e}")
+            log.warning("[Steam检测] 好友列表查询失败 (%s)", type(e).__name__)
             return None
     
-    def get_friend_status(self, steam_ids):
+    def get_friend_status(self, steam_ids, *, retry_transient=False):
         """批量查询好友的在线状态和游戏状态"""
         if not steam_ids:
             print("好友 SteamID 列表为空")
@@ -140,17 +140,19 @@ class SteamAPI:
             "key": self.api_key,
             "steamids": ",".join(steam_ids)  # 拼接多个 SteamID
         }
-        try:
-            response = self.session.get(url, params=params, verify=False, timeout=self.timeout)
-            response.raise_for_status()
-            data = response.json()
-            return data["response"]["players"]
-        except requests.exceptions.Timeout:
-            print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
-            return []
-        except requests.exceptions.RequestException as e:
-            print(f"查询好友状态请求错误：{e}")
-            return []
+        for attempt in range(2):
+            try:
+                response = self.session.get(url, params=params, verify=False, timeout=self.timeout)
+                response.raise_for_status()
+                return response.json()["response"]["players"]
+            except requests.exceptions.RequestException as exc:
+                # 异常原文可能包含带密钥和账号列表的 URL。
+                if retry_transient and not attempt and isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+                    log.warning("[Steam检测] 状态查询失败 (%s)，补查一次", type(exc).__name__)
+                    continue
+                status = getattr(exc.response, "status_code", None)
+                log.warning("[Steam检测] 状态查询失败 (%s，HTTP %s)", type(exc).__name__, status or "-")
+                return []
     
     def get_next_match_code(self, steam_id):
         """调用 Steam API 获取上一场比赛的 Share Code"""

@@ -210,6 +210,8 @@ def process_send_message(name, message, orig_senders, instances=None):
         if sender:
             # 发送并获取发送期间的新消息
             caught_msgs = sender(message)
+            if isinstance(caught_msgs, list) and caught_msgs and isinstance(caught_msgs[0], wechat_instance.GroupSendResult):
+                return _finish_group_messages(sender, message, caught_msgs, instances)
             debug("发送完成")
 
             # 处理捕获的新消息
@@ -224,6 +226,28 @@ def process_send_message(name, message, orig_senders, instances=None):
     except Exception as e:
         error(f"发送失败 ({name}): {e}")
         return False
+
+def _finish_group_messages(sender, message, results, instances):
+    """逐群交付发送期间捕获的消息。只重试明确尚未提交的目标。"""
+    sent_any = False
+    for attempt in range(2):
+        retry = []
+        for result in results:
+            if instances and result.caught:
+                dispatch_caught(result.group, result.caught, instances)
+            if result.sent:
+                sent_any = True
+            elif result.retryable:
+                retry.append(result.group)
+        if not retry:
+            break
+        if attempt or not ENABLE_SEND or is_maintenance_time() or cs2_recording.is_set():
+            warning(f"[游戏汇总] 有 {len(retry)} 个群未提交，停止重试")
+            break
+        info(f"[游戏汇总] 仅重试 {len(retry)} 个提交前失败的群")
+        results = sender(message, groups=retry)
+    return sent_any
+
 
 def _needs_wx_send(message):
     """检查消息是否需要实际发送到微信（非 web-only）"""

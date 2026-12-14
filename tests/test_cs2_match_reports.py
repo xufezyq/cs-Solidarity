@@ -6,13 +6,17 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from queue import Queue
 from unittest.mock import AsyncMock, Mock, patch
+
+import requests
 
 from cs2_platforms.cs2_pw.pw_reporter import PwStatsReporter
 from cs2_platforms.cs2_pw import radar
 from cs2_platforms.match_facts import match_peaks
 from instances import cs2_match_report as reports
 from instances.steam_auto import SteamAuto
+from utils.steam_timeline import SteamTimelineRecorder
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -307,12 +311,15 @@ class GameActivitySummary(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.bot = SteamAuto(data_path=str(Path(temp.name) / "steam_data.json"))
+        # 状态汇总测试不读取本机凭据对应的真实战绩。
+        self.bot.pw_api = None
         self.bot.timeline_recorder = Mock()
         self.bot._move_teamspeak_home_for_game_start = Mock()
         self.bot._get_cn_game_name = lambda app, name: name
         self.bot._status_send_paused = Mock(return_value=False)
         self.bot.get_steam_friend_status = Mock()
         self.bot._fetch_5e_stats_async = AsyncMock(return_value=[])
+        self.sender = self.bot.send_message
         self.bot.send_message = Mock()
         self.bot.send_file = Mock()
         self.clock = patch("instances.steam_auto.datetime").start()
@@ -347,6 +354,136 @@ class GameActivitySummary(unittest.TestCase):
         self.assertEqual(lines[4], "🎮 甲 → CS2")
         self.assertTrue(all(lines[i].startswith("👋 甲(") and lines[i].endswith(" 离开CS2") for i in (1, 3)))
         self.assertEqual(self.bot.timeline_recorder.record_game_end.call_count, 2)
+
+    def test_unchanged_ingame_status_updates_web_without_repeating_summary(self):
+        path = Path(self.bot.data_path)
+        profiles = [{"steamid": str(i), "personaname": f"player{i}", "personastate": 1} for i in range(6)]
+        path.write_text(json.dumps({"monitored_friends": profiles}), encoding="utf8")
+        self.bot.monitored_friends = {p["steamid"] for p in profiles}
+        players = [dict(p, gameid="730", gameextrainfo="CS2") for p in profiles[:4]] + profiles[4:]
+        self.bot.check_status_changes(players)
+        self.finish(self.timer.call_args)
+        self.bot.send_message.assert_called_once()
+        self.clock.now.return_value = datetime(2026, 12, 11, 20, 6)
+        with patch("instances.steam_auto.log.debug") as debug:
+            self.bot.check_status_changes(players)
+        saved = json.loads(path.read_bytes())["monitored_friends"]
+        self.assertEqual([p["gameextrainfo"] for p in saved], ["CS2"] * 4 + ["未游玩游戏"] * 2)
+        self.assertEqual(self.bot.timeline_recorder.record_game_start.call_count, 4)
+        self.assertEqual(self.bot.timeline_recorder.record_game_end.call_count, 0)
+        self.assertTrue(any(c.args[2:] == (4, 0) for c in debug.call_args_list))
+        self.timer.assert_called_once()
+        self.bot.send_message.assert_called_once()
+
+    def test_polling_preserves_exit_and_restart_while_consumer_busy(self):
+        self.bot.timeline_recorder = SteamTimelineRecorder(self.bot.data_path)
+        samples, stop = Queue(), Mock()
+        stop.is_set.side_effect = [False, False, False, True]
+        playing = [{"steamid": "A", "personaname": "甲", "gameid": "730", "gameextrainfo": "CS2"}]
+        idle = [{"steamid": "A", "personaname": "甲"}]
+        self.bot.get_steam_friend_status.side_effect = [playing, idle, playing]
+        start = datetime(2026, 12, 12, 20, 1).timestamp()
+        with patch("instances.steam_auto.time") as clock:
+            clock.monotonic.side_effect = [0, 2, 2, 30, 32, 32, 60, 62, 62]
+            clock.time.side_effect = [start, start + 30, start + 60]
+            self.bot._poll_friend_status(samples, stop, 30)
+        self.assertEqual([c.args[0] for c in stop.wait.call_args_list], [28, 28, 28])
+        self.assertEqual(samples.qsize(), 3)
+        self.clock.fromtimestamp.side_effect = datetime.fromtimestamp
+        while not samples.empty():
+            self.bot.check_status_changes(*samples.get_nowait())
+        self.assertEqual(self.bot.friend_daily_stats["A"]["games"]["CS2"], 30)
+        timeline = Path(self.bot.data_path).with_name("steam_timeline.json")
+        records = json.loads(timeline.read_bytes())["play_records"]
+        self.assertEqual([(e["kind"], e["timestamp"]) for e in records], [
+            ("start", "2026-12-12 20:01:00"),
+            ("end", "2026-12-12 20:01:30"),
+            ("start", "2026-12-12 20:02:00"),
+        ])
+        self.finish(self.timer.call_args)
+        self.assertEqual(len(self.bot.send_message.call_args.args[0].splitlines()), 3)
+
+    def test_failed_or_empty_query_does_not_stop_polling_or_invent_exit(self):
+        samples, stop = Queue(), Mock()
+        stop.is_set.side_effect = [False, False, False, True]
+        playing = [{"steamid": "A", "gameid": "730"}]
+        self.bot.get_steam_friend_status.side_effect = [TimeoutError(), [], playing]
+        with patch("instances.steam_auto.time") as clock:
+            clock.monotonic.side_effect = [0, 32, 33, 35, 35, 63, 65, 65]
+            self.bot._poll_friend_status(samples, stop, 30)
+        self.assertEqual([c.args[0] for c in stop.wait.call_args_list], [1, 28, 28])
+        self.assertEqual(samples.qsize(), 1)
+        self.assertEqual(samples.get_nowait()[0], playing)
+
+    def test_status_request_recovers_from_timeout_but_does_not_retry_http_errors(self):
+        del self.bot.get_steam_friend_status
+        self.bot.cached_friend_list = [{"steamid": "A"}]
+        self.bot.steam_id = "B"
+        self.bot.status_api.api_key = "dummy"
+        players = [{"steamid": "A"}, {"steamid": "B"}]
+        ok = Mock()
+        ok.json.return_value = {"response": {"players": players}}
+        with patch.object(self.bot.status_api.session, "get") as get:
+            get.side_effect = [requests.Timeout(), ok]
+            self.assertEqual(self.bot.get_steam_friend_status(), players)
+            self.assertEqual(get.call_count, 2)
+            get.reset_mock()
+            get.side_effect = requests.ConnectionError()
+            self.assertEqual(self.bot.get_steam_friend_status(), [])
+            self.assertEqual(get.call_count, 2)
+            get.reset_mock()
+            get.side_effect = requests.HTTPError(response=Mock(status_code=429))
+            self.assertEqual(self.bot.get_steam_friend_status(), [])
+            get.assert_called_once()
+
+    def test_restart_summary_retries_only_group_that_failed_before_enter(self):
+        import main
+
+        self.bot.wechat_groups = ["A", "B", "C"]
+        self.bot.friend_game_status["甲"] = {"gameid": "730", "game_name": "CS2"}
+        self.poll(("甲", "0"))
+        self.poll(("甲", "730"))
+        self.finish(self.timer.call_args)
+        summary = self.bot.send_message.call_args.args[0]
+        self.assertEqual(len(summary.splitlines()), 2)
+        submitted = []
+        delivered = []
+
+        def send(text, group, *, before_submit):
+            if group == "B" and len(submitted) == 1:
+                raise RuntimeError("输入框未加载")
+            before_submit()
+            submitted.append(group)
+            if group == "C":
+                raise RuntimeError("回车结果未知")
+            return [group + " message"]
+
+        with (patch.object(main, "human_action_delay"),
+              patch.object(main, "is_maintenance_time", return_value=False),
+              patch.object(main, "dispatch_caught", side_effect=lambda g, msgs, _: delivered.append((g, msgs))),
+              patch("core.wechat_instance.send_message", side_effect=send) as wx_send):
+            self.assertTrue(main.process_send_message("steam", summary, {"steam": self.sender},
+                                                      instances=[("receiver", object())]))
+            self.assertEqual([c.args[1] for c in wx_send.call_args_list], ["A", "B", "C", "B"])
+            self.assertEqual(submitted, ["A", "C", "B"])
+            self.assertEqual(delivered, [("A", ["A message"]), ("B", ["B message"])])
+
+    def test_summary_cannot_report_success_when_no_group_submitted(self):
+        import main
+
+        self.bot.wechat_groups = ["A"]
+        self.poll(("甲", "730"))
+        self.finish(self.timer.call_args)
+        summary = self.bot.send_message.call_args.args[0]
+        with (patch.object(main, "human_action_delay"),
+              patch.object(main, "is_maintenance_time", return_value=False),
+              patch("core.wechat_instance.send_message", side_effect=RuntimeError("输入框不可用")) as send):
+            self.assertFalse(main.process_send_message("steam", summary, {"steam": self.sender}))
+            self.assertEqual(send.call_count, 2)
+            send.reset_mock()
+            with patch.object(main.cs2_recording, "is_set", return_value=True):
+                self.assertFalse(main.process_send_message("steam", summary, {"steam": self.sender}))
+                send.assert_called_once()
 
     def test_reports_follow_separate_summary_and_timer_does_not_repeat_it(self):
         output = []

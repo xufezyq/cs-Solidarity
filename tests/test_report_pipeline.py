@@ -200,10 +200,13 @@ class ReportPipeline(unittest.TestCase):
         for scheduler in schedulers:
             scheduler.run_pending = Mock(side_effect=KeyboardInterrupt)
         with (patch.object(schedule, "Scheduler", side_effect=schedulers),
-              patch.object(self.bot, "check_status_changes")):
+              patch("instances.steam_auto.threading.Thread") as worker):
             for instance in (self.bot, DailyAuto(), InfoPush(push_times=["09:00"])):
                 instance.start()
-        self.assertEqual([len(s.jobs) for s in schedulers], [3, 1, 1])
+        self.assertEqual([len(s.jobs) for s in schedulers], [2, 1, 1])
+        self.assertEqual(worker.call_args.kwargs["target"], self.bot._poll_friend_status)
+        self.assertEqual(worker.call_args.kwargs["args"][2], self.bot.check_interval)
+        self.assertTrue(worker.call_args.kwargs["args"][1].is_set())
 
     def test_periods_match_when_overtime_is_inferred(self):
         match = dict(score1=16, score2=14, halfScore1=8, halfScore2=4)

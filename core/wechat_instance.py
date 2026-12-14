@@ -408,10 +408,14 @@ def _patch_wxauto_human_behavior():
 
 
 @dataclass
-class GroupFileResult:
+class GroupSendResult:
     group: str
     sent: bool
     caught: list = field(default_factory=list)
+    retryable: bool = False
+
+
+GroupFileResult = GroupSendResult
 
 
 class FileSendError(RuntimeError):

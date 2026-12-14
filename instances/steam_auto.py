@@ -6,6 +6,7 @@ import asyncio
 import re
 import threading
 from collections import deque
+from queue import Empty, Full, Queue
 from uuid import uuid4
 from instances import cs2_match_report as reports
 from instances import cs2_daily_digest as digest
@@ -46,6 +47,10 @@ class _StartupNotice(str):
     """随主线程队列传递公告标记，普通文字不参与每日限发。"""
 
 
+class _GameSummary(str):
+    """进出游戏汇总，交给主线程逐群处理发送结果。"""
+
+
 class SteamAuto(BaseInstance):
     DEFAULT_GAME_EVENT_MUTE_CONFIG = {
         'enabled': True,
@@ -77,6 +82,8 @@ class SteamAuto(BaseInstance):
         self.steam_id = steam_id or os.getenv('STEAM_ID')
 
         self.steam = SteamAPI(self.steam_api_key)
+        # 状态查询与商店、新闻请求分开使用连接，避免在线程间共享 Session。
+        self.status_api = SteamAPI(self.steam_api_key, timeout=10)
         self.config_path = config_path # 保存配置文件路径
         self.data_path = data_path or str(Path(config_path).parent / 'steam_data.json')
         self.debug = debug  # 调试模式标志
@@ -95,7 +102,12 @@ class SteamAuto(BaseInstance):
         self.friend_pw_leaderboard = {}  # 当前排行榜持有者 {"category": {"steamid": ..., "pw_nickname": ..., "value": ...}}
         self.cached_friend_list = None # 缓存好友列表，避免频繁调用 API
         self.code_update_lines = code_update_lines or []
-        self.check_interval = check_interval
+        try:
+            self.check_interval = int(check_interval)
+        except (TypeError, ValueError, OverflowError):
+            self.check_interval = 60
+        if self.check_interval <= 0:
+            self.check_interval = 60
         try:
             self.game_event_summary_minutes = int(game_event_summary_minutes)
         except (TypeError, ValueError, OverflowError):
@@ -235,7 +247,7 @@ class SteamAuto(BaseInstance):
         """返回缓存的好友列表；若无缓存或 force_refresh=True 则从 API 拉取并缓存"""
         if force_refresh or not self.cached_friend_list:
             try:
-                self.cached_friend_list = self.steam.get_friend_list(self.steam_id)
+                self.cached_friend_list = self.status_api.get_friend_list(self.steam_id)
             except Exception as e:
                 log.info(f"[{datetime.now()}] 获取好友列表失败: {e}")
                 self.cached_friend_list = None
@@ -496,14 +508,18 @@ class SteamAuto(BaseInstance):
         except Exception:
             log.exception("启动公告入队失败，继续启动 Steam 监控")
 
-    def send_message(self, message):
+    def send_message(self, message, groups=None):
         """
         发送消息到所有配置的微信群/个人
         :param message: 要发送的消息内容
         """
         if not message or not str(message).strip():
             return
-        
+
+        if isinstance(message, _GameSummary):
+            targets = self.wechat_groups if groups is None else groups
+            return [self._send_game_summary(str(message), group) for group in dict.fromkeys(targets)]
+
         notice = isinstance(message, _StartupNotice)
         groups = self._pending_notice_groups() if notice else self.wechat_groups
         for group in groups:
@@ -516,6 +532,27 @@ class SteamAuto(BaseInstance):
                 log.info(f"[{datetime.now()}] 消息已发送到: {group}")
             except Exception as e:
                 log.info(f"[{datetime.now()}] 发送消息到 {group} 失败: {e}")
+
+    @staticmethod
+    def _send_game_summary(text, group):
+        # 回车之后即使微信回显超时，也不能确定消息没发出。
+        submitting = False
+
+        def before_submit():
+            nonlocal submitting
+            submitting = True
+
+        try:
+            caught = wechat_instance.send_message(text, group, before_submit=before_submit)
+        except Exception as exc:
+            phase = "提交结果未知，不重发" if submitting else "提交前失败"
+            log.error("[游戏汇总] %s (%s): %s", phase, group, exc)
+            return wechat_instance.GroupSendResult(group, False, retryable=not submitting)
+        if submitting:
+            log.info("[游戏汇总] 已向微信提交 (%s)", group)
+        else:
+            log.warning("[游戏汇总] 微信发送已跳过 (%s)", group)
+        return wechat_instance.GroupSendResult(group, submitting, caught or [])
 
     def send_file(self, file_path: str, groups=None):
         """
@@ -625,7 +662,14 @@ class SteamAuto(BaseInstance):
         
         # 批量查询好友状态
         friend_steam_ids.append(self.steam_id)  # 把自己的状态也添加进去
-        friend_status_list = self.steam.get_friend_status(friend_steam_ids)
+        friend_status_list = self.status_api.get_friend_status(friend_steam_ids, retry_transient=True)
+        if not friend_status_list:
+            return []
+        received = {p.get('steamid') for p in friend_status_list}
+        missing = set(friend_steam_ids) - received
+        if missing:
+            log.warning("[Steam检测] 缺少 %d 个账号，包含本人=%s，缺失账号保留上次状态",
+                        len(missing), self.steam_id in missing)
         return friend_status_list
 
     def check_cs2_news(self):
@@ -1077,10 +1121,13 @@ class SteamAuto(BaseInstance):
 
     def _drain_game_messages_locked(self):
         if self._status_send_paused():
+            if self._pending_game_messages:
+                log.info("[游戏汇总] 维护时段，跳过 %d 条待发汇总", len(self._pending_game_messages))
             self._pending_game_messages.clear()
             return
         while self._pending_game_messages:
-            self.send_message(self._pending_game_messages[0])
+            self.send_message(_GameSummary(self._pending_game_messages[0]))
+            log.info("[游戏汇总] 已加入主线程发送队列，%d 行", self._pending_game_messages[0].count("\n") + 1)
             self._pending_game_messages.popleft()
 
     def _finish_game_window(self, deadline):
@@ -1094,6 +1141,7 @@ class SteamAuto(BaseInstance):
             return
         with self._game_queue_lock:
             if self._status_send_paused():
+                log.info("[游戏汇总] 维护时段，跳过本轮变化及待发汇总")
                 self._pending_game_messages.clear()
                 return
             now = datetime.now()
@@ -1101,7 +1149,12 @@ class SteamAuto(BaseInstance):
             minute = now.hour * 60 + now.minute
             interval = self.game_event_summary_minutes
             end_minute = min((minute // interval + 1) * interval, 1440)
-            deadline = (midnight + timedelta(minutes=end_minute)).timestamp()
+            window_end = midnight + timedelta(minutes=end_minute)
+            deadline = window_end.timestamp()
+            log.info("[游戏汇总] 检测到启动 %d 次，结束 %d 次，预计 %s 汇总",
+                     sum(len(names) for (kind, _), names in events.items() if kind == 'start'),
+                     sum(len(names) for (kind, _), names in events.items() if kind == 'end'),
+                     window_end.strftime("%H:%M"))
             if self._game_window_end != deadline:
                 # A new poll can win the race with the previous window's timer.
                 self._drain_game_messages_locked()
@@ -1126,13 +1179,16 @@ class SteamAuto(BaseInstance):
         else:
             self._pending_game_messages.append(line)
 
-    def check_status_changes(self):
-        """检查好友游戏状态变化，并累计今日游玩时长"""
-        friend_status_list = self.get_steam_friend_status()
+    def check_status_changes(self, friend_status_list=None, sampled_at=None):
+        """按采样顺序处理游戏状态，战绩或出图耗时不计入游玩时长。"""
+        if friend_status_list is None:
+            friend_status_list = self.get_steam_friend_status()
 
         if not friend_status_list:
             return
 
+        current_time = sampled_at if sampled_at is not None else time.time()
+        timestamp = datetime.fromtimestamp(current_time).strftime("%Y-%m-%d %H:%M:%S")
         # 按本轮首次检测顺序分组，同游戏、同动作的好友共用一行。
         events = {}
         teamspeak_starts = {}
@@ -1156,8 +1212,6 @@ class SteamAuto(BaseInstance):
             prev_game_name = self.friend_game_status.get(steam_id, {}).get('game_name')
             prev_start_time = self.friend_game_status.get(steam_id, {}).get('start_time')
 
-            current_time = time.time()
-
             # 检查游戏状态变化：从无游戏变为有游戏
             if game_id and game_id != '0' and prev_game_id != game_id:
                 events.setdefault(("start", game_name), []).append(nickname)
@@ -1180,6 +1234,7 @@ class SteamAuto(BaseInstance):
                         steamid=steam_id,
                         pw_nickname=self.friend_pw_nickname_map.get(steam_id, nickname),
                         game_name=game_name or f'游戏 {game_id}',
+                        timestamp=timestamp,
                     )
                 except Exception as e:
                     log.info(f"[{datetime.now()}] 记录游戏启动失败 ({steam_id}/{game_name}): {e}")
@@ -1222,6 +1277,7 @@ class SteamAuto(BaseInstance):
                         steamid=steam_id,
                         pw_nickname=self.friend_pw_nickname_map.get(steam_id, nickname),
                         game_name=prev_game_name or f'游戏 {prev_game_id}',
+                        timestamp=timestamp,
                     )
                 except Exception as e:
                     log.info(f"[{datetime.now()}] 记录游戏结束失败 ({steam_id}/{prev_game_name}): {e}")
@@ -1244,7 +1300,20 @@ class SteamAuto(BaseInstance):
             if avatar:
                 self.friend_game_status[steam_id]['avatar'] = avatar
 
-        self._queue_game_events(events)
+        if events:
+            self._queue_game_events(events)
+        else:
+            playing = sum(bool(p.get('gameid')) and p['gameid'] != '0' for p in friend_status_list)
+            with self._game_queue_lock:
+                pending = len(self._pending_game_messages)
+            log.debug("[游戏汇总] %s 采样，%d 人游戏中，未检测到进出，等待汇总 %d 条",
+                      timestamp, playing, pending)
+        # 先更新面板，避免本轮战绩查询拖延好友状态展示。
+        try:
+            self.save_friend_status()
+        except (OSError, ValueError) as exc:
+            log.warning("好友状态保存失败 (%s)", type(exc).__name__)
+
         if teamspeak_starts:
             self._move_teamspeak_home_for_game_start(teamspeak_starts)
 
@@ -1280,12 +1349,6 @@ class SteamAuto(BaseInstance):
             with self._game_queue_lock:
                 self._drain_game_messages_locked()
             self._send_status_outputs(messages)
-
-        # 保存好友状态到配置文件，供 Web 面板读取
-        try:
-            self.save_friend_status()
-        except (OSError, ValueError) as exc:
-            log.warning("好友状态保存失败 (%s)", type(exc).__name__)
 
     def _send_status_outputs(self, messages):
         batch = ""
@@ -2537,25 +2600,54 @@ class SteamAuto(BaseInstance):
         except Exception as e:
             log.info(f"[{datetime.now()}] 清理好友列表缓存失败: {e}")
 
+    def _poll_friend_status(self, samples, stop, interval):
+        """只取 Steam 状态。按查询开始时间计时，慢请求不重叠、不追补。"""
+        previous = last_success = None
+        while not stop.is_set():
+            started = time.monotonic()
+            gap = "首次" if previous is None else f"{started - previous:.1f} 秒"
+            previous = started
+            try:
+                players = self.get_steam_friend_status()
+                sampled_at = time.time()
+                finished = time.monotonic()
+                if players:
+                    success_gap = "首次" if last_success is None else f"{finished - last_success:.1f} 秒"
+                    last_success = finished
+                    log.info("[Steam检测] 距上轮 %s，查询耗时 %.1f 秒，返回 %d 个账号，距上次有效返回 %s",
+                             gap, finished - started, len(players), success_gap)
+                    # 按顺序保留退出和重开。积压严重时等待消费，不覆盖中间状态。
+                    if samples.full():
+                        log.warning("[Steam检测] 已积压 %d 轮，暂停新查询直到队列有空位", samples.qsize())
+                    while True:
+                        try:
+                            samples.put((players, sampled_at), timeout=1)
+                            break
+                        except Full:
+                            if stop.is_set():
+                                return
+                else:
+                    log.warning("[Steam检测] 距上轮 %s，查询耗时 %.1f 秒，无有效数据，保留原状态",
+                                gap, finished - started)
+            except Exception as exc:
+                log.warning("[Steam检测] 距上轮 %s，查询失败 (%s)，下轮继续", gap, type(exc).__name__)
+            stop.wait(max(1, interval - (time.monotonic() - started)))
+
     def start(self):
         """
         启动定时检查（检查间隔来源于实例配置 self.check_interval）
         """
         self._queue_startup_notice()
         
-        check_interval = int(self.check_interval) if isinstance(self.check_interval, (int, float, str)) else 60
+        check_interval = self.check_interval
         log.info(f"[{datetime.now()}] [cs-Solidarity v{APP_VERSION}] 程序启动")
         log.info(f"[{datetime.now()}] 将每 {check_interval} 秒检查一次好友游戏状态")
         log.info(f"[{datetime.now()}] 目标 Steam ID: {self.steam_id}")
         log.info(f"[{datetime.now()}] 每天 23:55 将发送好友游玩统计")
         log.info(f"[{datetime.now()}] 每天 23:55 将发送日报+完整排行榜")
         
-        # 初始化一次，获取当前状态
-        self.check_status_changes()
-        
-        # 设置定时任务：每 check_interval 秒检查一次好友游戏状态变化
+        # 慢任务仍串行执行，避免并发修改战绩、日报和去重记录。
         scheduler = schedule.Scheduler()
-        scheduler.every(check_interval).seconds.do(self.check_status_changes)
         
         # 设置每日定时任务：每天 23:55 执行每日更新任务
         scheduler.every().day.at("23:55").do(self.daily_update_tasks)
@@ -2566,9 +2658,26 @@ class SteamAuto(BaseInstance):
             log.info(f"[{datetime.now()}] 已启用新闻检查，将每 {check_news_interval} 秒检查一次 CS2 新闻")
             scheduler.every(check_news_interval).seconds.do(self.check_cs2_news)
         
+        samples = Queue(maxsize=120)
+        stop = threading.Event()
+        poller = threading.Thread(target=self._poll_friend_status, args=(samples, stop, check_interval),
+                                  name="steam-status", daemon=True)
+        poller.start()
         try:
             while True:
                 scheduler.run_pending()
-                time.sleep(1)
+                try:
+                    players, sampled_at = samples.get(timeout=1)
+                except Empty:
+                    continue
+                lag = time.time() - sampled_at
+                if lag >= check_interval:
+                    log.warning("[Steam检测] 本轮等待处理 %.1f 秒，后续还有 %d 轮", lag, samples.qsize())
+                try:
+                    self.check_status_changes(players, sampled_at)
+                except Exception:
+                    log.exception("[Steam检测] 状态处理失败，继续处理下一轮")
         except KeyboardInterrupt:
             log.debug(f"\n[{datetime.now()}] 程序已停止")
+        finally:
+            stop.set()
