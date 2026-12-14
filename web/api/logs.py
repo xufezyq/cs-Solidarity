@@ -7,6 +7,7 @@ from typing import Optional
 
 from web.auth import User, get_current_user
 from web.bridge import bridge
+from shared.log_security import redact_log
 
 router = APIRouter(tags=["日志"])
 
@@ -58,4 +59,6 @@ async def _read_log(date: str, level: str, keyword: str, page: int, page_size: i
     })
     if not result.get("success"):
         return {"success": True, "data": {"lines": [], "total": 0, "date": date}}
-    return {"success": True, "data": result.get("data", {})}
+    data = result.get("data", {})
+    data["lines"] = [redact_log(line) for line in data.get("lines", [])]
+    return {"success": True, "data": data}

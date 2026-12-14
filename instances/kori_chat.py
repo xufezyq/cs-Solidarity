@@ -16,6 +16,7 @@ from pathlib import Path
 from core import wechat_instance
 from core.base_instance import BaseInstance
 from .group_dialogue import GroupDialogue
+from shared.log_security import protect_values
 
 root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 korichat_dir = os.path.join(root_dir, 'KouriChat')
@@ -92,6 +93,7 @@ class KoriChatInstance(BaseInstance):
                 log.debug(f"[KoriChat] 已添加路径：{korichat_dir}")
 
             from data.config import config as korichat_config
+            protect_values(korichat_config.llm.api_key, korichat_config.media.image_recognition.api_key)
 
             if self.avatar_dir:
                 korichat_config.behavior.context.avatar_dir = self.avatar_dir
@@ -221,7 +223,7 @@ class KoriChatInstance(BaseInstance):
         if not self._initialized:
             self._initialize_korichat()
 
-        log.debug(f"[KoriChat] 主动发送消息：{message[:50]}...")
+        log.debug("[KoriChat] 主动发送消息")
         if not self.listen_list:
             log.warning("[KoriChat] 没有可用的聊天对象")
             return
@@ -293,7 +295,7 @@ class KoriChatInstance(BaseInstance):
                         log.debug(f"[KoriChat] 检测到@机器人: {name} (匹配: {repr(pattern)})")
                         return True
 
-            log.debug(f"[KoriChat] 未检测到@机器人, 内容: {content[:50]}..., 已知名称: {robot_names}")
+            log.debug("[KoriChat] 未检测到@机器人")
             return False
 
         except Exception as e:
@@ -355,7 +357,7 @@ class KoriChatInstance(BaseInstance):
             self._initialize_korichat()
 
         try:
-            log.debug(f"消息类型: {type(message)}, message={message}")
+            log.debug("消息类型: %s", type(message).__name__)
             if hasattr(message, 'content'):
                 content = message.content
                 sender = getattr(message, 'sender', chat_name)
@@ -371,7 +373,7 @@ class KoriChatInstance(BaseInstance):
                 sender = message[0]
                 content = message[1]
                 msg_id = message[2] if len(message) > 2 else None
-                log.debug(f"消息是列表格式: sender={sender}, content={content}")
+                log.debug("消息是列表格式")
             else:
                 content = str(message)
                 sender = chat_name
@@ -386,7 +388,7 @@ class KoriChatInstance(BaseInstance):
             if msg_id:
                 dedup_key = (chat_name, str(msg_id))
                 if dedup_key in self._processed_messages:
-                    log.debug(f"[KoriChat] 消息已处理过，跳过: {dedup_key}")
+                    log.debug("[KoriChat] 跳过重复消息")
                     return
                 self._processed_messages[dedup_key] = time.time()
                 while len(self._processed_messages) > self._max_processed_messages:
@@ -451,7 +453,7 @@ class KoriChatInstance(BaseInstance):
                         content = re.sub(f'@{at_name}\u2005', '', content).strip()
                         content = re.sub(f'@{at_name} ', '', content).strip()
                         content = re.sub(f'@{at_name}', '', content).strip()
-                        log.debug(f"[KoriChat] 已剔除@名字 '{at_name}'，剩余: {content}")
+                        log.debug("[KoriChat] 已移除@名字")
 
                     # 剔除 trigger 关键词（仅在非@触发时）
                     if triggered_by_keyword and matched_trigger:
@@ -459,9 +461,9 @@ class KoriChatInstance(BaseInstance):
                         if not content:
                             log.debug("[KoriChat] trigger 关键词剔除后内容为空，跳过")
                             return
-                        log.debug(f"[KoriChat] 已剔除 trigger '{matched_trigger}'，剩余: {content}")
+                        log.debug("[KoriChat] 已移除触发词")
 
-            log.info(f"[KoriChat] 处理消息 - 来源：{chat_name}, 发送者：{sender}, {'群聊' if is_group else '私聊'}, 内容：{content[:50]}...")
+            log.info("[KoriChat] 处理%s消息，%d 字", "群聊" if is_group else "私聊", len(content))
 
             if self._message_handler:
                 need_restore = False

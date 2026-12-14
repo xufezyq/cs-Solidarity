@@ -48,7 +48,6 @@ class DailyAuto(BaseInstance):
         """启动每日定时发送"""
         if self.debug:
             log.info(f"[DailyAuto] DEBUG 模式，立即发送消息")
-            log.debug(f"[DailyAuto] message 内容: '{self.message}'")
             log.debug(f"[DailyAuto] wechat_groups: {self.wechat_groups}")
             self.send_message(self.message)
             log.debug("[DailyAuto] send_message 调用完成，消息已入队")

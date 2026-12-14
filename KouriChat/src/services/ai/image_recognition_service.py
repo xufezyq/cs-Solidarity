@@ -99,13 +99,13 @@ class ImageRecognitionService:
 
                 # 检查响应状态
                 if response.status_code != 200:
-                    logger.error(f"API请求失败 - 状态码: {response.status_code}, 响应: {response.text}")
+                    logger.error(f"API请求失败 - 状态码: {response.status_code}")
                     return "抱歉，图片识别服务暂时不可用"
 
                 # 处理响应
                 result = response.json()
                 if 'choices' not in result or not result['choices']:
-                    logger.error(f"API响应格式异常: {result}")
+                    logger.error("API响应格式异常")
                     return "抱歉，无法解析图片内容"
 
                 recognized_text = result['choices'][0]['message']['content']

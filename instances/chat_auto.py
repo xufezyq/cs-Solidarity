@@ -6,6 +6,7 @@ from pathlib import Path
 from datetime import datetime
 from core.base_instance import BaseInstance
 from core import wechat_instance
+from shared.log_security import protect_values
 from dotenv import load_dotenv
 import os
 
@@ -21,6 +22,7 @@ class ChatAuto(BaseInstance):
                  trigger_prefix="", allowed_users=None, allowed_groups=None,
                  max_history=20):
         self.api_key = api_key
+        protect_values(api_key)
         self.base_url = base_url.rstrip('/')
         self.model = model
         self.system_prompt = system_prompt
@@ -54,13 +56,13 @@ class ChatAuto(BaseInstance):
             if target and content:
                 try:
                     wechat_instance.send_message(content, target, at=at, at_all=at_all)
-                    log.info(f"[ChatAuto] 回复 {target}: {content[:20]}...")
+                    log.info("[ChatAuto] 已回复，%d 字", len(content))
                 except Exception as e:
                     log.error(f"[ChatAuto] 发送失败: {e}")
 
     def handle_message(self, chat_name: str, msg):
         """处理接收到的消息"""
-        log.debug(f"[ChatAuto] handle_message: chat_name={chat_name}, msg={msg}, type={type(msg)}")
+        log.debug("[ChatAuto] 收到消息，类型 %s", type(msg).__name__)
 
         sender = ""
         content = ""
@@ -71,16 +73,16 @@ class ChatAuto(BaseInstance):
                 content = msg.content
                 sender = msg.sender
                 msg_id = getattr(msg, 'id', str(time.time()))
-                log.debug(f"[ChatAuto] 解析为对象: sender={sender}, content={content}")
+                log.debug("[ChatAuto] 解析为对象")
             elif isinstance(msg, (list, tuple)):
                 sender = msg[0]
                 content = msg[1]
                 msg_id = msg[2] if len(msg) > 2 else str(time.time())
-                log.debug(f"[ChatAuto] 解析为列表: sender={sender}, content={content}")
+                log.debug("[ChatAuto] 解析为列表")
             else:
                 content = str(msg)
                 msg_id = str(hash(content))
-                log.debug(f"[ChatAuto] 解析为字符串: content={content}")
+                log.debug("[ChatAuto] 解析为字符串")
 
             # 过滤非文本消息
             if not isinstance(content, str):
@@ -105,13 +107,13 @@ class ChatAuto(BaseInstance):
             # 去重
             unique_key = f"{chat_name}_{msg_id}"
             if unique_key in self.processed_msgs:
-                log.debug(f"[ChatAuto] 消息已处理过，跳过: {unique_key}")
+                log.debug("[ChatAuto] 跳过重复消息")
                 return
             self.processed_msgs.add(unique_key)
             if len(self.processed_msgs) > 1000:
                 self.processed_msgs.clear()
 
-            log.info(f"[ChatAuto] 收到 {chat_name} - {sender}: {content}")
+            log.info("[ChatAuto] 收到消息，%d 字", len(content))
 
             # 提取真实 prompt
             prefix_index = content.find(self.trigger_prefix)
@@ -126,12 +128,12 @@ class ChatAuto(BaseInstance):
                 self.send_message({"target": chat_name, "content": "✅ 已清除你的对话上下文", "at": [sender]})
                 return
 
-            log.debug(f"[ChatAuto] 提取问题: {user_query}")
+            log.debug("[ChatAuto] 已提取问题")
 
             # 调用 LLM
             log.debug("[ChatAuto] 开始调用 LLM API...")
             reply = self.call_llm(user_query, chat_name=chat_name, sender=sender)
-            log.debug(f"[ChatAuto] LLM 返回: {reply[:80]}")
+            log.debug("[ChatAuto] LLM 已返回")
 
             # 发送回复
             self.send_message({"target": chat_name, "content": reply, "at": [sender]})

@@ -9,6 +9,9 @@ import argparse
 import asyncio
 import logging
 import sys
+import os
+import secrets
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -27,48 +30,55 @@ from fastapi.responses import FileResponse
 # 确保项目根目录在 path 中
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from web.auth import init_users
-from web.auth import decode_token
+from web.auth import SECRET_KEY, decode_token, init_users
 from web.bridge import bridge
 from web.api import auth, users, config, status, logs, control, files, chat, cs2_video, teamspeak
 
 # ── 日志 ──
+from shared.log_security import protect_logging, protect_values
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+protect_logging()
 log = logging.getLogger("web")
 
 # Agent 连接令牌（启动时生成或由参数指定）
 AGENT_TOKEN = ""
 
 
+def _handoff(name: str, value: str) -> Path:
+    """自动生成的凭据仅交给启动服务的本机用户，不放进站点、仓库或日志。"""
+    protect_values(value)
+    folder = Path.home() / ".cs-solidarity"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    fd, filename = tempfile.mkstemp(prefix=name + "-", suffix=".txt", dir=folder)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(value)
+    log.info("请在 Web 服务器本机读取 %s，保存后删除该文件", filename)
+    return Path(filename)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """应用生命周期"""
-    # 启动时初始化
     global AGENT_TOKEN
+    # python -m web.server 启动时 Uvicorn 会重新配置自己的日志处理器。
+    protect_logging()
+    token_file = None
     if not AGENT_TOKEN:
-        import secrets
         AGENT_TOKEN = secrets.token_hex(16)
-        log.info(f"🔑 Agent 连接令牌（自动）: {AGENT_TOKEN}")
-    else:
-        log.info(f"🔑 Agent 连接令牌: {AGENT_TOKEN}")
-
-    admin_password = init_users()
-    if admin_password:
-        log.info("=" * 50)
-        log.info("⚠️  首次运行，已创建管理员账户")
-        log.info(f"   用户名: admin")
-        log.info(f"   密码:   {admin_password}")
-        log.info("   请登录后立即修改密码！")
-        log.info("=" * 50)
-
-    yield
-
-    # 关闭时清理
-    log.info("Web Server 正在关闭...")
+        token_file = _handoff("agent-token", AGENT_TOKEN)
+    protect_values(AGENT_TOKEN, SECRET_KEY)
+    try:
+        init_users(on_create=lambda password: _handoff("admin-password", password))
+        yield
+    finally:
+        if token_file:
+            token_file.unlink(missing_ok=True)
+            AGENT_TOKEN = ""
+        log.info("Web Server 正在关闭...")
 
 
 # ── 创建 FastAPI 应用 ──

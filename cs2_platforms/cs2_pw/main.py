@@ -25,7 +25,7 @@ async def main():
         print("请在 main.py 中配置 uid 和 token，或者设置 CS2_UID 和 CS2_TOKEN 环境变量。")
         return
 
-    print(f"正在使用 UID: {uid} 和 Token: {token[:5]}... 进行测试\n")
+    print("已加载完美平台凭据，开始测试")
 
     api = PerfectWorldApi(uid=uid, token=token)
 
@@ -73,7 +73,7 @@ async def main():
             match_groups[match_id].append((steam_id, last_match))
 
         except Exception as e:
-            print(f"[{datetime.now()}] 查询完美战绩出错 ({steam_id}): {e}")
+            print(f"[{datetime.now()}] 查询完美战绩出错 ({steam_id}): {type(e).__name__}")
 
     if not match_groups:
         print(f"[{datetime.now()}] 本次查询未发现有效的新比赛")
@@ -141,7 +141,7 @@ async def main():
                     print(f"  mvp_info 异常或为空: {mvp_info}")
                     match_mvp_info[match_id] = {}
             except Exception as e:
-                print(f"  获取MVP信息失败: {e}")
+                print(f"  获取MVP信息失败: {type(e).__name__}")
                 match_mvp_info[match_id] = {}
 
             # 获取高级数据（命中率、拉枪率等）
@@ -157,7 +157,7 @@ async def main():
                 else:
                     match_advance_info[match_id] = {}
             except Exception as e:
-                print(f"  获取高级数据失败: {e}")
+                print(f"  获取高级数据失败: {type(e).__name__}")
                 match_advance_info[match_id] = {}
 
             nick_map = {}
@@ -194,7 +194,7 @@ async def main():
             print(f"\n  对局 {match_id} 获取到 {len(nick_map)} 个完美昵称")
 
         except Exception as e:
-            print(f"[{datetime.now()}] 获取对局详情失败 ({match_id}): {e}")
+            print(f"[{datetime.now()}] 获取对局详情失败 ({match_id}): {type(e).__name__}")
             match_pw_nicknames[match_id] = {}
             match_player_details[match_id] = {}
             match_base_info[match_id] = {}
@@ -243,7 +243,7 @@ async def main():
                 all_players.append((steam_id, data, map_name, score1, score2, nickname, result))
 
         except Exception as e:
-            print(f"[{datetime.now()}] 处理比赛数据出错 ({match_id}): {e}")
+            print(f"[{datetime.now()}] 处理比赛数据出错 ({match_id}): {type(e).__name__}")
 
     # 按WE排序（从高到低）
     all_players.sort(key=lambda x: x[1].get('we', 0), reverse=True)

@@ -1,4 +1,5 @@
 from steam.SteamAPI import SteamAPI
+from shared.log_security import protect_values
 import time
 import schedule
 import json
@@ -144,6 +145,7 @@ class SteamAuto(BaseInstance):
         self.perfect_world_config = perfect_world_config or {}
         self.pw_uid = self.perfect_world_config.get('uid') or os.getenv('PW_UID')
         self.pw_token = self.perfect_world_config.get('token') or os.getenv('PW_TOKEN')
+        protect_values(self.steam_api_key, self.steam_id, self.pw_uid, self.pw_token)
         self.pw_api = None
         if self.pw_uid and self.pw_token:
             self.pw_api = PerfectWorldApi(uid=self.pw_uid, token=self.pw_token)
@@ -318,8 +320,6 @@ class SteamAuto(BaseInstance):
                 cfg['enable_all_friends'] = False
 
             log.info(f"[{datetime.now()}] 成功填充 {len(friends_config)} 位好友的信息到数据文件")
-            for friend in friends_config:
-                log.debug(f"  - {friend['pw_nickname']} ({friend['steamid']})")
 
         except Exception as e:
             log.info(f"[{datetime.now()}] 自动填充好友信息失败: {e}")
@@ -428,7 +428,7 @@ class SteamAuto(BaseInstance):
         if not config.get('enable_all_friends', True):
             log.debug(f"监听的好友数量: {len(config.get('monitored_friends', []))}")
         if config.get('perfect_world_config'):
-             log.debug(f"完美平台配置已启用: UID={config['perfect_world_config'].get('uid')}")
+            log.debug("完美平台配置已启用")
         else:
              log.debug("完美平台配置未启用")
         if config.get('friend_pw_history_stats'):
@@ -2642,7 +2642,6 @@ class SteamAuto(BaseInstance):
         check_interval = self.check_interval
         log.info(f"[{datetime.now()}] [cs-Solidarity v{APP_VERSION}] 程序启动")
         log.info(f"[{datetime.now()}] 将每 {check_interval} 秒检查一次好友游戏状态")
-        log.info(f"[{datetime.now()}] 目标 Steam ID: {self.steam_id}")
         log.info(f"[{datetime.now()}] 每天 23:55 将发送好友游玩统计")
         log.info(f"[{datetime.now()}] 每天 23:55 将发送日报+完整排行榜")
         

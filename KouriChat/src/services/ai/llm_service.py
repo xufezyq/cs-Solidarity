@@ -230,7 +230,7 @@ class LLMService:
                         if text and isinstance(text, str):
                             return True
 
-            logger.warning("无法从响应中获取有效内容，完整响应: %s", json.dumps(response, default=str))
+            logger.warning("无法从响应中获取有效内容")
             return False
 
         except Exception as e:

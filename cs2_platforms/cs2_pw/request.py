@@ -121,7 +121,7 @@ class PerfectWorldApi:
                     return raw_data["code"]
                 return raw_data
             except Exception as e:
-                logger.error(f"Request failed: {e}")
+                logger.error("Request failed: %s", type(e).__name__)
                 return -1
 
     async def get_season_scoce(self, uid: str):

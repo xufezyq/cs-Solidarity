@@ -605,7 +605,7 @@ def get_new_messages():
                 kept_count = sum(len(v) for v in filtered.values())
                 log.debug(f"wxauto 返回消息已过滤: raw={raw_count}, kept={kept_count}, chats={list(filtered.keys())}")
             else:
-                log.debug(f"wxauto 返回消息: {msgs}")
+                log.debug("wxauto 返回 %d 个会话", len(filtered))
             return filtered
         except Exception as e:
             log.error(f"获取新消息失败: {e}")

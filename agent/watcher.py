@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from shared.log_security import redact_log
+
 log = logging.getLogger(__name__)
 
 
@@ -72,16 +74,15 @@ class LogWatcher:
             return
 
         try:
-            with open(self._current_file, "r", encoding="utf-8") as f:
+            # 文件可能还在写入。等整行到齐再脱敏，避免下一次把后半截凭据单独推送。
+            with open(self._current_file, "rb") as f:
                 f.seek(self._last_size)
-                new_lines = f.readlines()
-
-            self._last_size = current_size
-
-            if new_lines and self.push_callback:
-                for line in new_lines:
-                    line = line.rstrip("\n")
-                    if line:
+                for raw in f:
+                    if not raw.endswith(b"\n"):
+                        break
+                    line = redact_log(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                    self._last_size = f.tell()
+                    if line and self.push_callback:
                         # 解析日志级别
                         level = "INFO"
                         for lv in ["ERROR", "WARNING", "INFO", "DEBUG"]:

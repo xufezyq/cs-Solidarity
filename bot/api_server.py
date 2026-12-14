@@ -216,7 +216,7 @@ def start_api_server(host="127.0.0.1", port=18800):
     def _run():
         import uvicorn
         log.info(f"[API] 启动本地 API server: http://{host}:{port}")
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning", log_config=None)
 
     t = threading.Thread(target=_run, daemon=True, name="api-server")
     t.start()

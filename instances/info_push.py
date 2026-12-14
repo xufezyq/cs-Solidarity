@@ -95,10 +95,10 @@ class InfoPush(BaseInstance):
                             'update_time': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                         }
                     else:
-                        log.error(f"[InfoPush] 金价 API 返回数据格式未知：{data}")
+                        log.error("[InfoPush] 金价 API 返回数据格式未知")
                         return None
                 else:
-                    log.error(f"[InfoPush] 金价 API 返回错误：{data.get('msg', data.get('message', '未知错误'))}")
+                    log.error("[InfoPush] 金价 API 返回错误")
                     return None
             else:
                 log.warning("[InfoPush] 未配置金价 API Key，跳过金价获取")

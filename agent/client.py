@@ -34,11 +34,14 @@ from agent.handler import AgentHandler
 from agent.watcher import LogWatcher
 
 # ── 日志配置 ──
+from shared.log_security import protect_logging, protect_values
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+protect_logging()
 log = logging.getLogger("agent")
 
 
@@ -48,6 +51,7 @@ class AgentClient:
     def __init__(self, server_url: str, token: str, root_dir: str):
         self.server_url = server_url
         self.token = token
+        protect_values(token)
         self.root_dir = root_dir
         self.handler = AgentHandler(root_dir)
         self.handler._push_callback = self._on_push
@@ -119,7 +123,7 @@ class AgentClient:
         """处理 Server 发来的消息"""
         msg = parse_message(raw)
         if not msg:
-            log.warning(f"收到无效消息: {raw[:100]}")
+            log.warning("收到无效消息，已忽略")
             return
 
         msg_type = msg.get("type")

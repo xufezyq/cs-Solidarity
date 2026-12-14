@@ -70,7 +70,7 @@ class FiveEApi:
                     }
                 return raw_data
             except Exception as e:
-                logger.error("5E request failed: %s %s, %s", method, url, e)
+                logger.error("5E request failed: %s %s", method, type(e).__name__)
                 return -1
 
     @staticmethod

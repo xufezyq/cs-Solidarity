@@ -120,13 +120,13 @@ class NetworkSearchService:
 
             # 检查响应状态
             if response.status_code != 200:
-                logger.error(f"API 请求失败 - 状态码: {response.status_code}, 响应: {response.text}")
+                logger.error(f"API 请求失败 - 状态码: {response.status_code}")
                 return None
 
             # 处理响应
             result = response.json()
             if 'choices' not in result or not result['choices']:
-                logger.error(f"API 响应格式异常: {result}")
+                logger.error("API 响应格式异常")
                 return None
 
             # 提取内容

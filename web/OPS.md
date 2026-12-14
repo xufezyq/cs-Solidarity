@@ -9,13 +9,7 @@ python -m uvicorn server:app --host 0.0.0.0 --port 11029
 
 浏览器访问 `http://localhost:11029`
 
-首次运行会自动生成 admin 账户，密码显示在控制台：
-```
-⚠️  首次运行，已创建管理员账户
-   用户名: admin
-   密码:   xxxxxxxxxx
-   请登录后立即修改密码！
-```
+首次运行会自动创建 admin。请在 Web 服务器上打开启动日志提示的文件，位置在运行 Web 的账号主目录下的 `.cs-solidarity/admin-password-*.txt`。初始密码保存在这个本地文件中，登录后请修改密码并删除文件。已有账号不会重新生成密码。
 
 ---
 
@@ -100,10 +94,9 @@ pip install websockets -i https://mirrors.aliyun.com/pypi/simple/
 python -m agent.client --server ws://<公网IP>:11029/ws/agent --token <令牌> --root D:\code\cs-Solidarity
 ```
 
-Agent 连接令牌在 Web Server 启动时显示在控制台：
-```
-🔑 Agent 连接令牌: xxxxxxxxxxxxxxxx
-```
+未指定 `--token` 时，Web 启动会生成新令牌。请在 Web 服务器本机读取服务账号主目录下的 `.cs-solidarity/agent-token-*.txt`，具体文件名见启动日志。把令牌配置给 Agent 后即可删除文件，正常关闭 Web 服务也会清理本次令牌文件。手动指定令牌时不会额外保存。
+
+凭据文件含明文，只应由运行 Web 的账号访问。历史日志原文件可能仍含旧凭据，升级后请更换已暴露的密钥。
 
 ---
 

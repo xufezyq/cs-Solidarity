@@ -9,7 +9,7 @@ import secrets
 import string
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -74,7 +74,7 @@ def _save_users(data: dict):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def init_users() -> Optional[str]:
+def init_users(on_create: Optional[Callable[[str], None]] = None) -> Optional[str]:
     """初始化用户数据（首次运行生成 admin 账户）"""
     data = _load_users()
     if data["users"]:
@@ -94,6 +94,8 @@ def init_users() -> Optional[str]:
             "last_login": None,
         }
     ]
+    if on_create:
+        on_create(password)
     _save_users(data)
     return password
 

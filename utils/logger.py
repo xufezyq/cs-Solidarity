@@ -8,6 +8,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from shared.log_security import SafeFormatter, protect_logging
+
 
 # 在导入时就过滤掉 uiautomation 和 pywinauto 的 DEBUG 日志
 # 这些库在导入时就会输出 Release 信息
@@ -96,7 +98,7 @@ def setup_logger(log_dir="logs", level=logging.DEBUG):
     # 清除已有 handler（避免重复添加）
     root.handlers.clear()
 
-    formatter = logging.Formatter(_LOG_FMT, datefmt=_DATE_FMT)
+    formatter = SafeFormatter(_LOG_FMT, datefmt=_DATE_FMT)
 
     # 文件 handler（按日期切分）
     fh = _DateRotatingFileHandler(log_dir=log_dir)
@@ -114,6 +116,10 @@ def setup_logger(log_dir="logs", level=logging.DEBUG):
     ch.addFilter(_UnkownFileFilter())
     root.addHandler(ch)
 
+    protect_logging()
+    # KouriChat 的 main 日志包含整段提示词、对话和模型响应。
+    for name in ("main", "memory"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     return root
 
 

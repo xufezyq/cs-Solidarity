@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import WebSocket
 
+from shared.log_security import redact_log
 from shared.protocol import make_request, make_ping, parse_message
 
 log = logging.getLogger(__name__)
@@ -133,7 +134,8 @@ class AgentBridge:
             # 推送：广播给所有 WebSocket 日志订阅者
             event = msg.get("event", "")
             data = msg.get("data", {})
-            await self._broadcast_push(event, data)
+            if event == "log.new":
+                await self._broadcast_push(event, {**data, "line": redact_log(data.get("line", ""))})
             # 聊天消息：广播给聊天订阅者
             if event == "chat.message":
                 await self._broadcast_chat(data)

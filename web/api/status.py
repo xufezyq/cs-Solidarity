@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from web.auth import User, get_current_user, require_admin
 from web.bridge import bridge
+from shared.log_security import redact_log
 
 router = APIRouter(prefix="/api/status", tags=["状态监控"])
 
@@ -45,6 +46,8 @@ async def get_overview(current_user: User = Depends(get_current_user)):
         }
 
     data = result.get("data", {})
+    if "recent_logs" in data:
+        data["recent_logs"] = [redact_log(line) for line in data["recent_logs"]]
     data["agent_connected"] = True
     data["agent_status"] = bridge.get_status()
     return {"success": True, "data": data}

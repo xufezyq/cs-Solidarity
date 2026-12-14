@@ -41,13 +41,13 @@ class SteamAPI:
             if data["response"]["success"] == 1:
                 return data["response"]["steamid"]
             else:
-                print(f"获取 Steam ID 失败：{data['response']['message']}")
+                log.warning("获取 Steam ID 失败")
                 return None
         except requests.exceptions.Timeout:
             print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
             return None
         except requests.exceptions.RequestException as e:
-            print(f"解析自定义 URL 请求错误：{e}")
+            print(f"解析自定义 URL 请求错误：{type(e).__name__}")
             return None
     
     def get_player_summary(self, steam_id):
@@ -67,7 +67,7 @@ class SteamAPI:
             print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
             return None
         except requests.exceptions.RequestException as e:
-            print(f"获取用户信息请求错误：{e}")
+            print(f"获取用户信息请求错误：{type(e).__name__}")
             return None
     
     def get_owned_games(self, steam_id, include_free_games=True):
@@ -88,7 +88,7 @@ class SteamAPI:
             print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
             return None
         except requests.exceptions.RequestException as e:
-            print(f"获取拥有游戏请求错误：{e}")
+            print(f"获取拥有游戏请求错误：{type(e).__name__}")
             return None
     
     def get_app_details(self, app_id):
@@ -108,7 +108,7 @@ class SteamAPI:
             print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
             return None
         except requests.exceptions.RequestException as e:
-            print(f"获取游戏详情请求错误：{e}")
+            print(f"获取游戏详情请求错误：{type(e).__name__}")
             return None
 
     def get_friend_list(self, steam_id):
@@ -172,7 +172,7 @@ class SteamAPI:
             print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
             return None
         except requests.exceptions.RequestException as e:
-            print(f"获取下一个比赛代码请求错误：{e}")
+            print(f"获取下一个比赛代码请求错误：{type(e).__name__}")
             return None
 
     def get_steam_news(self, app_id, count=5):
@@ -194,7 +194,7 @@ class SteamAPI:
             print(f"请求超时：连接 Steam API 超时，请检查网络连接或代理设置")
             return None
         except requests.exceptions.RequestException as e:
-            print(f"获取游戏新闻请求错误：{e}")
+            print(f"获取游戏新闻请求错误：{type(e).__name__}")
             return None
 
 if __name__ == "__main__":

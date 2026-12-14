@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, List
 
+from shared.log_security import redact_log
 from utils.steam_state import edit_json
 from utils.steam_archive import archive_pw_season_data
 from agent.cs2_video import CS2VideoService
@@ -434,7 +435,7 @@ class AgentHandler:
             with open(log_file, "r", encoding="utf-8") as f:
                 for line in f:
                     total_lines += 1
-                    line = line.rstrip("\n")
+                    line = redact_log(line.rstrip("\n"))
                     if not line:
                         continue
                     if level_filter and level_filter not in line:
@@ -509,7 +510,7 @@ class AgentHandler:
             try:
                 with open(today_log, "r", encoding="utf-8") as f:
                     lines = f.readlines()
-                recent_logs = [l.rstrip() for l in lines[-10:]]
+                recent_logs = [redact_log(line.rstrip()) for line in lines[-10:]]
             except Exception:
                 pass
 

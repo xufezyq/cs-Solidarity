@@ -23,7 +23,7 @@ pip install -r web/requirements.txt
 cd web
 uvicorn server:app --host 0.0.0.0 --port 11029
 
-# 首次运行会生成 admin 密码，请记录！
+# 首次启动从 Web 服务账号主目录下的 .cs-solidarity/admin-password-*.txt 读取初始密码
 # 之后访问 http://your-server:11029
 ```
 
@@ -101,7 +101,7 @@ python -m agent.client --server ws://B_IP:11029/ws/agent --token your-agent-toke
 
 ### Server 配置
 - 首次运行自动生成 `users.json`
-- Agent 连接令牌在启动时生成并输出到控制台
+- 未指定令牌时，从服务账号主目录的 `.cs-solidarity/agent-token-*.txt` 读取本次令牌。启动日志只提示路径，保存凭据后删除对应文件。详见 [运维手册](OPS.md)。
 - `uvicorn server:app --port 11029` 是当前部署示例端口
 - `python -m web.server` 未指定参数时默认监听 `127.0.0.1:8080`，可通过 `--host`、`--port`、`--token` 修改
 - `web/web_config.json` 中的 `file_storage_mode` 控制文件存储在 Web 端还是 Agent 端
