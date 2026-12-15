@@ -40,10 +40,13 @@ class SendTarget:
         if win32gui.GetForegroundWindow() != self.hwnd:
             raise RuntimeError("微信目标窗口已失去前台焦点")
 
-    def _keys(self, keys):
+    def _check_focus(self):
         self._check_editor()
         if not self.edit.HasKeyboardFocus:
             raise RuntimeError("目标输入框已失去焦点")
+
+    def _keys(self, keys):
+        self._check_focus()
         self.edit.SendKeys(keys, waitTime=0.1)
 
     def _prepare(self):
@@ -59,16 +62,47 @@ class SendTarget:
         if not text:
             return
         self._prepare()
-        members = ['所有人'] if at_all else []
+        expected = None
         if isinstance(at, list):
-            members.extend(at)
-        for name in members:
-            self._keys(f'@{name}')
+            for name in at:
+                if not self._select_member(name):
+                    # 微信未暴露候选列表时，重写整段为普通文本，避免回车误选第一项。
+                    self._keys('{Ctrl}a')
+                    text = ''.join(f'@{member} ' for member in at) + text
+                    expected = text
+                    break
+        if at_all:
+            self._keys('@所有人')
             time.sleep(0.5)
             self._keys('{Enter}')
             time.sleep(0.2)
         SetClipboardText(text)
-        self._paste(before_submit)
+        self._paste(before_submit, expected=expected)
+
+    def _select_member(self, name):
+        if not isinstance(name, str) or not name.strip() or name.strip() in ('所有人', 'All'):
+            raise ValueError("无效的微信成员名")
+        # SendKeys 会将花括号中的文本解释为按键。
+        self._keys('@' + name.translate(str.maketrans({'{': '{{}', '}': '{}}'})))
+        time.sleep(0.5)
+        self._check_focus()
+        history_name = self.wx._lang('消息')
+        choices = self.wx.ChatBox.ListControl(
+            searchDepth=10, Compare=lambda ctrl, depth: ctrl.Name != history_name and not ctrl.IsOffscreen)
+        if not choices.Exists(maxSearchSeconds=0.5):
+            return False
+        matches = [item for item in choices.GetChildren() if item.Name == name]
+        if len(matches) != 1 or matches[0].IsOffscreen:
+            self._keys('{Esc}')
+            self._keys('{Ctrl}a')
+            self._keys('{Backspace}')
+            raise RuntimeError("微信未找到唯一同名成员，已停止发送")
+        self._check_focus()
+        matches[0].Click(simulateMove=False)
+        time.sleep(0.2)
+        if choices.Exists(maxSearchSeconds=0):
+            raise RuntimeError("微信未确认成员选择，已停止发送")
+        return True
 
     def send_file(self, filepath):
         files = [filepath] if isinstance(filepath, (str, os.PathLike)) else list(filepath)
@@ -79,14 +113,14 @@ class SendTarget:
         self._paste()
         return True
 
-    def _paste(self, before_submit=None):
+    def _paste(self, before_submit=None, *, expected=None):
         self._keys('{Ctrl}v')
         for _ in range(20):
-            if self.edit.GetValuePattern().Value:
+            value = self.edit.GetValuePattern().Value
+            # 输入框可能还留着查找成员的 @昵称，确认普通文本确实替换了它。
+            if value and (not expected or '\n'.join(value.splitlines()).endswith('\n'.join(expected.splitlines()))):
                 if before_submit is not None:
-                    self._check_editor()
-                    if not self.edit.HasKeyboardFocus:
-                        raise RuntimeError("目标输入框已失去焦点")
+                    self._check_focus()
                     before_submit()
                 self._keys('{Enter}')
                 return

@@ -1,6 +1,7 @@
 import sys
 import threading
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -62,16 +63,22 @@ class GroupDialogueTests(unittest.TestCase):
         llm.chat.side_effect = next_speaker
         self.assertFalse(self.dialogue.is_followup(llm, turn, "还有谁"))
 
-    def test_random_then_same_sender_followup_refreshes_only_on_submit(self):
+    def make_handler(self):
         # 走实际的合并队列与回复逻辑，隔离数据库、模型、定时器和微信。
         deps = {name: Mock() for name in (
             "src.services.database", "src.services.ai.llm_service",
             "src.services.ai.network_search_service", "modules.recognition", "src.handlers.debug")}
-        deps["data.config"] = SimpleNamespace(config=None, WEBLENS_ENABLED=False, NETWORK_SEARCH_ENABLED=False)
+        deps["data.config"] = SimpleNamespace(config=None, WEBLENS_ENABLED=False, NETWORK_SEARCH_ENABLED=False,
+                                              MAX_GROUPS=10)
         deps["emoji"] = SimpleNamespace(emojize=str, demojize=str)
         with patch.dict(sys.modules, deps):
             from src.handlers.message import MessageHandler
+            from modules.memory.memory_service import MemoryService
         handler = MessageHandler.__new__(MessageHandler)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        handler.root_dir = directory.name
+        handler._random_groups = {"group", "group_two"}
         handler.QUEUE_TIMEOUT = 0
         handler.queue_lock = threading.Lock()
         handler.message_queues, handler.queue_timers = {}, {}
@@ -80,8 +87,76 @@ class GroupDialogueTests(unittest.TestCase):
         handler.emoji_handler.extract_emotion_tags.return_value = []
         handler.remind_request_recognitor = Mock()
         handler.remind_request_recognitor.recognize.return_value = "NOT_TIME_RELATED"
-        handler.get_api_response = Mock(side_effect=["八点", "明天$九点"])
         handler.deepseek = Mock()
+        handler.deepseek.chat_contexts = {}
+        handler.memory_service = MemoryService(directory.name, "", "", "", 100, 0)
+        handler.memory_service.llm_client = SimpleNamespace(config={"max_groups": 10})
+        return handler
+
+    def test_interleaved_members_use_separate_history_memory_and_mentions(self):
+        handler = self.make_handler()
+        memory = handler.memory_service
+        alice = handler._conversation_id("group", "Alice", True)
+        bob = handler._conversation_id("group", "Bob", True)
+        self.assertNotEqual(alice, bob)
+        self.assertNotEqual(alice, handler._conversation_id("group_two", "Alice", True))
+        self.assertNotEqual(handler._get_queue_key("group_two", "Alice", True),
+                            handler._get_queue_key("group", "two_Alice", True))
+        self.assertEqual(handler._conversation_id("Alice", "Alice", False), "Alice")
+        self.assertEqual(handler._conversation_id("other", "Bob", True), "other")
+        self.assertRegex(handler._conversation_id("group", "A:/B?", True), r"^member_[a-f0-9]+$")
+
+        memory.add_conversation("MONO", "旧的混合记录", "旧回答", "group")
+        memory.get_core_memory = Mock(wraps=memory.get_core_memory)
+        handler.deepseek.get_response.side_effect = ["@Alice 八点", "@Bob，九点$@Bob 一起", "可以"]
+        with (patch("threading.Timer"), patch("threading.Thread") as thread,
+              patch("core.wechat_instance.send_message") as single,
+              patch("core.wechat_instance.send_messages") as batch):
+            # 同批入队，反序生成。同步执行保存回调，再模拟重启时读取历史。
+            thread.side_effect = lambda target, args: SimpleNamespace(start=lambda: target(*args))
+
+            def enqueue(sender, text):
+                handler._add_to_message_queue(text, "group", sender, sender, True, False, self.dialogue)
+
+            def process(sender):
+                handler._process_message_queue(handler._get_queue_key("group", sender, True))
+
+            enqueue("Alice", "明天几点")
+            enqueue("Bob", "今晚几点")
+            enqueue("Alice", "一起吗")
+            process("Bob")
+            process("Alice")
+            self.assertEqual(single.call_args.args, ("八点", "group"))
+            self.assertEqual(single.call_args.kwargs["at"], ["Bob"])
+            self.assertEqual(batch.call_args.args, (["九点", "一起"], "group"))
+            self.assertEqual(batch.call_args.kwargs["at"], ["Alice"])
+            history = memory.get_recent_context("MONO", bob)
+            self.assertEqual(history, [{"role": "user", "content": "[群聊消息] Bob: 今晚几点"},
+                                       {"role": "assistant", "content": "八点"}])
+            self.assertEqual(memory.get_recent_context("MONO", alice)[0]["content"],
+                             "[群聊消息] Alice: 明天几点；一起吗")
+            self.assertEqual(len(memory.get_recent_context("MONO", "group")), 2)
+            handler.deepseek.chat_contexts.clear()
+            enqueue("Bob", "晚一点呢")
+            process("Bob")
+            requests = [c.kwargs for c in handler.deepseek.get_response.call_args_list]
+            self.assertEqual([r["user_id"] for r in requests], [bob, alice, bob])
+            self.assertEqual([r["previous_context"] for r in requests], [[], [], history])
+            self.assertIn("当前发言人是 Alice", requests[1]["system_prompt"])
+            self.assertNotIn("Bob", requests[1]["system_prompt"])
+            self.assertEqual([c.kwargs["user_id"] for c in memory.get_core_memory.call_args_list],
+                             [bob, alice, bob])
+
+    def test_random_group_without_sender_never_falls_through_to_private_chat(self):
+        self.bot._initialized = True
+        self.bot._message_handler = Mock()
+        for msg in ("在吗", ("group", "在吗"), ("", "在吗"), (None, "在吗")):
+            self.bot.handle_message("group", msg)
+        self.bot._message_handler.handle_user_message.assert_not_called()
+
+    def test_random_then_same_sender_followup_refreshes_only_on_submit(self):
+        handler = self.make_handler()
+        handler.get_api_response = Mock(side_effect=["八点", "明天$九点"])
         handler.deepseek.chat.side_effect = ["YES", "NO"]
 
         def receive(text):

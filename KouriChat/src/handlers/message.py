@@ -6,6 +6,7 @@
 - API响应处理
 - 多媒体消息处理
 """
+import hashlib
 import logging
 from functools import partial
 import threading
@@ -63,6 +64,7 @@ class MessageHandler:
         # 从全局导入的 config 中获取队列等待时间（秒）
         self.QUEUE_TIMEOUT = config.behavior.message_queue.timeout
         self.queue_lock = threading.Lock()
+        self._random_groups = {g.group_name for g in config.user.group_chat_config if g.replyMode == 'random'}
         self.chat_contexts = {}
 
         # 微信实例（使用全局单例，避免重复初始化）
@@ -254,10 +256,15 @@ class MessageHandler:
 
         return names
 
-    def _get_queue_key(self, chat_id: str, sender_name: str, is_group: bool) -> str:
-        """生成队列键值
-        在群聊中使用 chat_id + sender_name 作为键，在私聊中仅使用 chat_id"""
-        return f"{chat_id}_{sender_name}" if is_group else chat_id
+    def _get_queue_key(self, chat_id: str, sender_name: str, is_group: bool):
+        return (chat_id, sender_name) if is_group else chat_id
+
+    def _conversation_id(self, chat_id: str, sender_name: str, is_group: bool) -> str:
+        """随机回复群按群和发言人隔离记忆。记忆 ID 也用作 Windows 目录名。"""
+        if not is_group or chat_id not in self._random_groups:
+            return chat_id
+        pair = json.dumps([chat_id, sender_name], ensure_ascii=False).encode('utf-8')
+        return 'member_' + hashlib.sha256(pair).hexdigest()[:32]
 
     def _add_at_tag_if_needed(self, reply: str, sender_name: str, is_group: bool) -> tuple:
         """统一处理@标签添加逻辑，避免重复添加
@@ -359,7 +366,8 @@ class MessageHandler:
             logger.error(f"查找特殊关系失败: {str(e)}")
             return ""
 
-    def save_message(self, sender_id: str, sender_name: str, message: str, reply: str, is_system_message: bool = False, avatar_name: str = None):
+    def save_message(self, sender_id: str, sender_name: str, message: str, reply: str,
+                     is_system_message: bool = False, avatar_name: str = None, memory_id: str = None):
         """保存聊天记录到数据库和短期记忆"""
         try:
             # 清理回复中的@前缀，防止幻觉
@@ -382,12 +390,13 @@ class MessageHandler:
             # 使用传入的 avatar_name，如果没有传入则使用当前的 current_avatar
             current_avatar = avatar_name if avatar_name is not None else self.current_avatar
             # 添加到记忆，传递系统消息标志和用户ID
-            self.memory_service.add_conversation(current_avatar, message, clean_reply, sender_id, is_system_message)
+            self.memory_service.add_conversation(current_avatar, message, clean_reply, memory_id or sender_id,
+                                                 is_system_message)
 
         except Exception as e:
             logger.error(f"保存消息失败: {str(e)}")
 
-    def get_api_response(self, message: str, user_id: str, is_group: bool = False) -> str:
+    def get_api_response(self, message: str, user_id: str, is_group: bool = False, *, isolated_sender=None) -> str:
         """获取 API 回复"""
         # 使用类中已初始化的当前角色名
         avatar_name = self.current_avatar
@@ -412,14 +421,19 @@ class MessageHandler:
                     logger.debug(f"用户 {user_id} 的历史上下文: {recent_context}")
 
             # 如果是群聊场景，添加群聊环境提示
-            if is_group:
+            if isolated_sender is not None:
+                # 群昵称不能用来认领私聊关系，也不从其他人的记忆里猜关系。
+                combined_system_prompt = (
+                    f"你正在群聊中。当前发言人是 {isolated_sender}。只回复这位群友的最新消息。"
+                    "历史问答只属于这位群友。系统会自动 @ 对方，不要自行添加称呼和 @。"
+                    f"\n\n{avatar_content}"
+                )
+            elif is_group:
                 group_prompt_path = os.path.join(self.root_dir, "src", "base", "group.md")
                 with open(group_prompt_path, "r", encoding="utf-8") as f:
                     group_chat_prompt = f.read().strip()
 
-                # 检查当前发送者是否有私聊记忆来判断关系
                 relationship_info = self._get_user_relationship_info(user_id)
-
                 combined_system_prompt = f"{group_chat_prompt}\n\n{relationship_info}\n\n{avatar_content}"
             else:
                 combined_system_prompt = avatar_content
@@ -477,7 +491,7 @@ class MessageHandler:
                 intercept, response = self.debug_handler.process_command(
                     command=content,
                     current_avatar=self.current_avatar,
-                    user_id=chat_id,
+                    user_id=self._conversation_id(chat_id, sender_name, is_group),
                     chat_id=chat_id,
                     callback=command_callback
                 )
@@ -572,7 +586,7 @@ class MessageHandler:
             self.queue_timers[queue_key] = timer
             logger.info(f"[消息队列] 设置新定时器 - 用户: {sender_name}, {self.QUEUE_TIMEOUT}秒后处理")
 
-    def _process_message_queue(self, queue_key: str):
+    def _process_message_queue(self, queue_key):
         """处理消息队列"""
         try:
             with self.queue_lock:
@@ -948,13 +962,23 @@ class MessageHandler:
         else:
             api_content = content
 
-        reply = self.get_api_response(api_content, chat_id, is_group)
+        memory_id = self._conversation_id(chat_id, sender_name, is_group)
+        isolated_sender = sender_name if memory_id != chat_id else None
+        reply = self.get_api_response(api_content, memory_id, is_group, isolated_sender=isolated_sender)
         logger.info(f"AI回复: {reply}")
 
         # 处理回复中的思考过程
         if "</think>" in reply:
             think_content, reply = reply.split("</think>", 1)
             logger.debug(f"思考过程: {think_content.strip()}")
+
+        # 随机回复只由框架指定 @ 对象，移除模型在各段开头自行生成的称呼。
+        if isolated_sender is not None:
+            reply = self._filter_user_tags(reply)
+            address = rf'@(?:{re.escape(sender_name)}(?=[\s，,：:$＄]|$)|[^\s@$＄，,：:。！？]+)[\s，,：:]*'
+            reply = re.sub(rf'(^|[$＄])\s*(?:{address})+', r'\1', reply)
+            if not reply.strip(' $＄\t\r\n'):
+                return None
 
         # 处理群聊中的回复
         reply, at_list = self._add_at_tag_if_needed(reply, sender_name, is_group)
@@ -976,7 +1000,8 @@ class MessageHandler:
         # 传入当前的 avatar_name，确保异步线程使用正确的人设
         current_avatar = self.current_avatar
         threading.Thread(target=self.save_message,
-                         args=(chat_id, sender_name, save_content, reply, is_system_message, current_avatar)).start()
+                         args=(chat_id, sender_name, save_content, reply, is_system_message, current_avatar,
+                               memory_id)).start()
         if is_system_message:
             threading.Thread(target=self.save_message,
                              args=(chat_id, chat_id, "……", reply, False, current_avatar)).start()

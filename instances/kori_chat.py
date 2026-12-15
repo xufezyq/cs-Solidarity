@@ -384,6 +384,10 @@ class KoriChatInstance(BaseInstance):
             if msg_type in {'self', 'time', 'sys', 'recall'} or sender in {'Self', 'Time', 'SYS', 'Recall'}:
                 log.debug(f"[KoriChat] 跳过非用户消息: type={msg_type}, sender={sender}")
                 return
+            if chat_name in self._random_reply_options and (
+                    not isinstance(sender, str) or not sender.strip() or sender == chat_name):
+                log.debug("[KoriChat] 随机回复群缺少可区分的发言人，跳过")
+                return
 
             if msg_id:
                 dedup_key = (chat_name, str(msg_id))

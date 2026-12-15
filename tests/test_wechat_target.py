@@ -101,10 +101,16 @@ class WeChatTargetTests(unittest.TestCase):
         self.assertEqual(api.take_pre_caught_messages(), {})
 
     def test_main_window_batch_mentions_and_file(self):
+        choices = self.wx.ChatBox.ListControl.return_value
+        similar, exact = Mock(Name="Alice2", IsOffscreen=False), Mock(Name="Alice", IsOffscreen=False)
+        choices.Exists.side_effect = [True, False]
+        choices.GetChildren.return_value = [similar, exact]
         api.send_messages([{"content": "one", "at": ["Alice"]}, "two"], "group")
+        similar.Click.assert_not_called()
+        exact.Click.assert_called_once_with(simulateMove=False)
         self.assertEqual(self.text.call_args_list, [call("one"), call("two")])
         self.assertEqual([c.args[0] for c in self.editor.SendKeys.call_args_list],
-                         ["{Ctrl}a", "@Alice", "{Enter}", "{Ctrl}v", "{Enter}",
+                         ["{Ctrl}a", "@Alice", "{Ctrl}v", "{Enter}",
                           "{Ctrl}a", "{Ctrl}v", "{Enter}"])
         self.editor.SendKeys.reset_mock()
         api.send_file(__file__, "group")
@@ -112,6 +118,51 @@ class WeChatTargetTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.editor.SendKeys.call_args_list],
                          ["{Ctrl}a", "{Ctrl}v", "{Enter}"])
         self.assertEqual(self.wx.ChatWith.call_args_list, [call("group", notfound="raise")] * 2)
+
+    def test_missing_or_duplicate_exact_member_never_selects_first_result(self):
+        choices = self.wx.ChatBox.ListControl.return_value
+        choices.Exists.return_value = True
+        sent = Mock()
+        for names in (["Alice2"], ["Alice", "Alice"]):
+            items = [Mock(Name=name, IsOffscreen=False) for name in names]
+            choices.GetChildren.return_value = items
+            with self.assertRaisesRegex(RuntimeError, "唯一同名"):
+                api.send_messages(["one", "two"], "group", at=["Alice"], on_sent=sent)
+            for item in items:
+                item.Click.assert_not_called()
+        self.text.assert_not_called()
+        sent.assert_not_called()
+        self.assertNotIn("{Enter}", [c.args[0] for c in self.editor.SendKeys.call_args_list])
+
+    def test_unavailable_member_list_uses_plain_text_without_selecting_by_enter(self):
+        choices = self.wx.ChatBox.ListControl.return_value
+        choices.Exists.return_value = False
+        self.wx._lang.return_value = "消息"
+        self.editor.GetValuePattern.return_value.Value = "@Alice one"
+        api.send_messages(["one", "two"], "group", at=["Alice"])
+        compare = self.wx.ChatBox.ListControl.call_args.kwargs["Compare"]
+        self.assertFalse(compare(Mock(Name="消息", IsOffscreen=False), 1))
+        self.assertTrue(compare(Mock(Name="", IsOffscreen=False), 1))
+        self.assertEqual(self.text.call_args_list, [call("@Alice one"), call("two")])
+        self.assertEqual([c.args[0] for c in self.editor.SendKeys.call_args_list],
+                         ["{Ctrl}a", "@Alice", "{Ctrl}a", "{Ctrl}v", "{Enter}",
+                          "{Ctrl}a", "{Ctrl}v", "{Enter}"])
+
+    def test_member_lookup_alone_is_not_a_successful_paste(self):
+        self.wx.ChatBox.ListControl.return_value.Exists.return_value = False
+        self.editor.GetValuePattern.return_value.Value = "@Alice"
+        with self.assertRaisesRegex(RuntimeError, "未接受粘贴"):
+            api.send_message("one", "group", at=["Alice"])
+        self.assertNotIn("{Enter}", [c.args[0] for c in self.editor.SendKeys.call_args_list])
+
+    def test_member_selection_must_close_before_pasting(self):
+        choices = self.wx.ChatBox.ListControl.return_value
+        choices.Exists.return_value = True
+        choices.GetChildren.return_value = [Mock(Name="Alice", IsOffscreen=False)]
+        with self.assertRaisesRegex(RuntimeError, "未确认成员选择"):
+            api.send_message("one", "group", at=["Alice"])
+        self.text.assert_not_called()
+        self.assertNotIn("{Enter}", [c.args[0] for c in self.editor.SendKeys.call_args_list])
 
     def test_main_window_checks_exact_target_and_collects_arrivals(self):
         before, during = message("before"), message("during")
