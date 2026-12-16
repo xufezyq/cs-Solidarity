@@ -506,29 +506,6 @@ class MessageLogger:
 
         return "|".join(hash_parts)
 
-    def _parse_datetime_for_hash(self, time_str: str) -> datetime | None:
-        """解析时间字符串用于哈希生成"""
-        if not time_str:
-            return None
-
-        # 尝试多种格式
-        formats = [
-            "%Y-%m-%d %H:%M:%S",
-            "%Y/%m/%d %H:%M:%S",
-            "%Y-%m-%d %H:%M",
-            "%Y/%m/%d %H:%M",
-            "%Y-%m-%d",
-            "%Y/%m/%d",
-        ]
-
-        for fmt in formats:
-            try:
-                return datetime.strptime(time_str.strip(), fmt)
-            except ValueError:
-                continue
-
-        return None
-
     def _is_connection_status_message(self, data: dict[str, Any]) -> bool:
         """判断是否为连接状态消息"""
         # 检查是否为连接建立、断开等状态消息

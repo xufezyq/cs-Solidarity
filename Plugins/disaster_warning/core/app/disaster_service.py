@@ -4,6 +4,7 @@
 """
 
 import asyncio
+from bisect import bisect_right
 import json
 import os
 import traceback
@@ -706,125 +707,46 @@ class DisasterWarningService:
             except Exception:
                 depth_val = -1.0
 
-            # 深度显示逻辑
-            depth_label = "深度"
-            depth_value_str = str(depth).replace("km", "").strip()
-            depth_unit = "km"
-
-            if source_type == "jma":
-                depth_label = "深さ"
-                if depth_val == 0.0:
-                    depth_value_str = "ごく浅い"
-                    depth_unit = ""
-                    depth = "ごく浅い"
-                else:
-                    if depth_val >= 0:
-                        formatted_val = (
-                            f"{int(depth_val)}"
-                            if depth_val.is_integer()
-                            else f"{depth_val}"
-                        )
-                        depth = f"{formatted_val} km"
-                        depth_value_str = formatted_val
-                    else:
-                        clean_d = str(depth).replace("km", "").strip()
-                        depth = f"{clean_d} km"
+            depth_label = "深さ" if source_type == "jma" else "深度"
+            if depth_val == 0.0:
+                depth_value_str = "ごく浅い" if source_type == "jma" else "极浅"
+                depth_unit = ""
+                depth = depth_value_str
             else:
-                # cenc
-                depth_label = "深度"
-                if depth_val == 0.0:
-                    depth_value_str = "极浅"
-                    depth_unit = ""
-                    depth = "极浅"
-                else:
-                    if depth_val >= 0:
-                        formatted_val = (
-                            f"{int(depth_val)}"
-                            if depth_val.is_integer()
-                            else f"{depth_val}"
-                        )
-                        depth = f"{formatted_val} km"
-                        depth_value_str = formatted_val
-                    else:
-                        clean_d = str(depth).replace("km", "").strip()
-                        depth = f"{clean_d} km"
+                depth_unit = "km"
+                depth_value_str = str(depth).replace("km", "").strip()
+                if depth_val >= 0:
+                    depth_value_str = str(int(depth_val) if depth_val.is_integer() else depth_val)
+                depth = f"{depth_value_str} km"
 
             intensity_display = "-"
             intensity_class = "int-unknown"
-
             if source_type == "cenc":
-                # CENC 使用 intensity (烈度) 或 magnitude (震级) 估算
-                # Wolfx CENC 列表通常包含 intensity 字段，如果没有则用震级估算
                 intensity = item.get("intensity")
                 if intensity is None or intensity == "":
-                    # 简单的震级到烈度映射估算 (仅用于显示颜色)
+                    # 列表缺少烈度时沿用震级估算，仅用于显示。
                     try:
-                        mag_val = float(magnitude)
-                        if mag_val < 3:
-                            intensity = "1"
-                        elif mag_val < 5:
-                            intensity = "3"
-                        elif mag_val < 6:
-                            intensity = "5"
-                        elif mag_val < 7:
-                            intensity = "7"
-                        elif mag_val < 8:
-                            intensity = "9"
-                        else:
-                            intensity = "11"
+                        level = bisect_right((3, 5, 6, 7, 8), float(magnitude))
+                        intensity = str(2 * level + 1)
                     except Exception:
                         intensity = "0"
-
                 intensity_display = str(intensity)
-
-                # 映射颜色类
                 try:
-                    int_val = float(intensity)
-                    if int_val < 3:
-                        intensity_class = "int-1"
-                    elif int_val < 5:
-                        intensity_class = "int-2"
-                    elif int_val < 6:
-                        intensity_class = "int-3"
-                    elif int_val < 7:
-                        intensity_class = "int-4"
-                    elif int_val < 8:
-                        intensity_class = "int-5-weak"
-                    elif int_val < 9:
-                        intensity_class = "int-5-strong"
-                    elif int_val < 10:
-                        intensity_class = "int-6-weak"
-                    elif int_val < 11:
-                        intensity_class = "int-6-strong"
-                    else:
-                        intensity_class = "int-7"
+                    level = bisect_right((3, 5, 6, 7, 8, 9, 10, 11), float(intensity))
+                    intensity_class = (
+                        "int-1", "int-2", "int-3", "int-4", "int-5-weak",
+                        "int-5-strong", "int-6-weak", "int-6-strong", "int-7",
+                    )[level]
                 except Exception:
                     pass
-
             elif source_type == "jma":
-                # JMA 使用 shindo (震度)
-                shindo = str(item.get("shindo", ""))
-                intensity_display = shindo
-
-                # 映射颜色类
-                if shindo == "1":
-                    intensity_class = "int-1"
-                elif shindo == "2":
-                    intensity_class = "int-2"
-                elif shindo == "3":
-                    intensity_class = "int-3"
-                elif shindo == "4":
-                    intensity_class = "int-4"
-                elif shindo in ["5-", "5弱"]:
-                    intensity_class = "int-5-weak"
-                elif shindo in ["5+", "5強", "5强"]:
-                    intensity_class = "int-5-strong"
-                elif shindo in ["6-", "6弱"]:
-                    intensity_class = "int-6-weak"
-                elif shindo in ["6+", "6強", "6强"]:
-                    intensity_class = "int-6-strong"
-                elif shindo == "7":
-                    intensity_class = "int-7"
+                intensity_display = str(item.get("shindo", ""))
+                if intensity_display in ("1", "2", "3", "4", "7"):
+                    intensity_class = f"int-{intensity_display}"
+                elif intensity_display in ("5-", "5弱", "6-", "6弱"):
+                    intensity_class = f"int-{intensity_display[0]}-weak"
+                elif intensity_display in ("5+", "5強", "5强", "6+", "6強", "6强"):
+                    intensity_class = f"int-{intensity_display[0]}-strong"
 
             return {
                 "location": location,
@@ -1273,23 +1195,6 @@ class DisasterWarningService:
             if source_id in meta.get("source_ids", []):
                 return institution_key
         return None
-
-    def _build_eew_query_fingerprint(self, data: EarthquakeData, source_id: str) -> str:
-        """构建机构内去重指纹（跨数据源）。"""
-        event_key = data.event_id or data.id or ""
-        place = (data.place_name or "未知地点").strip()
-        magnitude = "?" if data.magnitude is None else f"{float(data.magnitude):.1f}"
-        shock_time = self._resolve_event_publish_time_utc(
-            DisasterEvent(
-                id=data.id,
-                data=data,
-                source=data.source,
-                disaster_type=data.disaster_type,
-            ),
-            source_id,
-        )
-        minute_bucket = shock_time.strftime("%Y%m%d%H%M")
-        return f"{event_key}|{place}|{magnitude}|{minute_bucket}"
 
     def _should_replace_eew_query_state(
         self, current: dict[str, Any], candidate: dict[str, Any]

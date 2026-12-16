@@ -4,6 +4,7 @@
 """
 
 import re
+from bisect import bisect_right
 from datetime import datetime
 
 from ...core.support.intensity_calculator import IntensityCalculator
@@ -47,111 +48,56 @@ def _get_intensity_emoji(value, is_eew=True, is_shindo=False) -> str:
     squares = ["⬜", "🟦", "🟩", "🟨", "🟧", "🟥", "🟪"]
     emojis = circles if is_eew else squares
 
-    idx = 0
     try:
-        val_str = str(value)
-        num_val = None
-
-        # 尝试提取数值 (支持 4.5, 5, "5.5" 等)
-        # 使用预编译的正则提取第一个数字部分
-        match = _INTENSITY_NUM_PATTERN.search(val_str)
-        if match:
-            num_val = float(match.group(1))
-
-        if is_shindo:
-            # === 震度逻辑 (JMA/CWA) ===
-            # 1: 白 (idx 0)
-            # 2: 蓝 (idx 1)
-            # 3: 绿 (idx 2)
-            # 4: 黄 (idx 3)
-            # 5弱, 5强 (5-, 5+, 4.5-5.4): 橙 (idx 4)
-            # 6弱, 6强 (6-, 6+, 5.5-6.4): 红 (idx 5)
-            # 7 (>=6.5): 紫 (idx 6)
-            # ===========================
-            # 1. 优先处理数值（防止 "3.5" 被识别为 "5" 或 "3"）
-            if num_val is not None:
-                if num_val >= 9:
-                    # JMA 内部数值 (10=1, ..., 45=5-, 50=5+, 55=6-, 60=6+, 70=7)
-                    if num_val < 20:
-                        idx = 0
-                    elif num_val < 30:
-                        idx = 1
-                    elif num_val < 40:
-                        idx = 2
-                    elif num_val < 45:
-                        idx = 3
-                    elif num_val < 55:
-                        idx = 4
-                    elif num_val < 65:
-                        idx = 5
-                    else:
-                        idx = 6
-                else:
-                    # 普通数值 / CWA Wolfx处理后的数值 (4.5=5弱, 5.0=5强, 5.5=6弱...)
-                    if num_val < 1.5:
-                        idx = 0
-                    elif num_val < 2.5:
-                        idx = 1
-                    elif num_val < 3.5:
-                        idx = 2
-                    elif num_val < 4.5:
-                        idx = 3
-                    elif num_val < 5.5:
-                        idx = 4  # 4.5(5弱), 5.0(5强) -> 橙色
-                    elif num_val < 6.5:
-                        idx = 5  # 5.5(6弱), 6.0(6强) -> 红色
-                    else:
-                        idx = 6  # >= 6.5 -> 紫色
-            # 2. 字符串匹配（后备）
-            elif "7" in val_str:
-                idx = 6
-            elif "6" in val_str:
-                idx = 5
-            elif "5" in val_str:
-                idx = 4
-            elif "4" in val_str:
-                idx = 3
-            elif "3" in val_str:
-                idx = 2
-            elif "2" in val_str:
-                idx = 1
-            elif "1" in val_str:
-                idx = 0
-            else:
-                idx = 0
-
-        else:
-            # === 烈度逻辑 (CSIS/MMI) ===
-            # 1-2: 白 (idx 0)
-            # 3-4: 蓝 (idx 1)
-            # 5: 绿 (idx 2)
-            # 6: 黄 (idx 3)
-            # 7-8: 橙 (idx 4)
-            # 9-10: 红 (idx 5)
-            # 11-12: 紫 (idx 6)
-
-            if num_val is not None:
-                if num_val < 2.5:
-                    idx = 0  # 1-2 (实际上通常没有小数，为了稳健使用范围)
-                elif num_val < 4.5:
-                    idx = 1  # 3-4
-                elif num_val < 5.5:
-                    idx = 2  # 5
-                elif num_val < 6.5:
-                    idx = 3  # 6
-                elif num_val < 8.5:
-                    idx = 4  # 7-8
-                elif num_val < 10.5:
-                    idx = 5  # 9-10
-                else:
-                    idx = 6  # 11-12
-            else:
-                idx = 0
-
+        match = _INTENSITY_NUM_PATTERN.search(str(value))
+        if not match:
+            return emojis[0]
+        number = float(match.group(1))
+        # 从白到紫共七档，边界值归入较高档。
+        if not is_shindo:  # CSIS / MMI 烈度
+            thresholds = (2.5, 4.5, 5.5, 6.5, 8.5, 10.5)
+        elif number >= 9:  # JMA 内部编码，45 表示 5 弱，50 表示 5 强
+            thresholds = (20, 30, 40, 45, 55, 65)
+        else:  # 普通震度
+            thresholds = (1.5, 2.5, 3.5, 4.5, 5.5, 6.5)
+        return emojis[bisect_right(thresholds, number)]
     except Exception:
         return ""
 
-    return emojis[idx]
+
+def _report_number(earthquake):
+    final = "(最终报)" if getattr(earthquake, "is_final", False) else ""
+    return f"📋第 {getattr(earthquake, 'updates', 1)} 报{final}"
+
+
+def _append_details(lines, earthquake, timezone, formatter, *, assume_jst=False):
+    when = earthquake.shock_time
+    if when:
+        if assume_jst and when.tzinfo is None:
+            when = TimeConverter.parse_datetime(when).replace(
+                tzinfo=TimeConverter._get_timezone("Asia/Tokyo")
+            )
+        lines.append(f"⏰发震时间：{formatter.format_time(when, timezone)}")
+    if earthquake.place_name and earthquake.latitude is not None and earthquake.longitude is not None:
+        coords = formatter.format_coordinates(earthquake.latitude, earthquake.longitude)
+        lines.append(f"📍震中：{earthquake.place_name} ({coords})")
+    if earthquake.magnitude is not None:
+        lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
+    if earthquake.depth is not None:
+        lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+
+
+def _append_local_estimation(lines, earthquake):
+    raw = getattr(earthquake, "raw_data", None)
+    estimate = raw.get("local_estimation") if isinstance(raw, dict) else None
+    if estimate:
+        distance = estimate.get("distance", 0.0)
+        intensity = estimate.get("intensity", 0.0)
+        place = estimate.get("place_name", "本地")
+        desc = IntensityCalculator.get_intensity_description(intensity)
+        lines.append("")
+        lines.append(f"📍{place}预估：")
+        lines.append(f"距离震中 {distance:.1f} km，预估最大烈度 {intensity:.1f} ({desc})")
 
 
 class CEAEEWFormatter(BaseMessageFormatter):
@@ -170,38 +116,8 @@ class CEAEEWFormatter(BaseMessageFormatter):
 
         lines = [f"🚨[地震预警] {source_name}"]
 
-        # 报数信息
-        report_num = getattr(earthquake, "updates", 1)
-        is_final = getattr(earthquake, "is_final", False)
-        report_info = f"第 {report_num} 报"
-        if is_final:
-            report_info += "(最终报)"
-        lines.append(f"📋{report_info}")
-
-        # 时间
-        if earthquake.shock_time:
-            lines.append(
-                f"⏰发震时间：{CEAEEWFormatter.format_time(earthquake.shock_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = CEAEEWFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        lines.append(_report_number(earthquake))
+        _append_details(lines, earthquake, timezone, CEAEEWFormatter)
 
         # 预估最大烈度
         if earthquake.intensity is not None:
@@ -210,21 +126,7 @@ class CEAEEWFormatter(BaseMessageFormatter):
             )
             lines.append(f"💥预估最大烈度：{earthquake.intensity} {emoji}")
 
-        # 本地烈度预估
-        if hasattr(earthquake, "raw_data") and isinstance(earthquake.raw_data, dict):
-            local_est = earthquake.raw_data.get("local_estimation")
-            if local_est:
-                dist = local_est.get("distance", 0.0)
-                inte = local_est.get("intensity", 0.0)
-                place = local_est.get("place_name", "本地")
-                desc = IntensityCalculator.get_intensity_description(inte)
-
-                lines.append("")
-                lines.append(f"📍{place}预估：")
-                lines.append(
-                    f"距离震中 {dist:.1f} km，预估最大烈度 {inte:.1f} ({desc})"
-                )
-
+        _append_local_estimation(lines, earthquake)
         return "\n".join(lines)
 
 
@@ -239,38 +141,8 @@ class CWAEEWFormatter(BaseMessageFormatter):
 
         lines = ["🚨[地震预警] 台湾中央气象署"]
 
-        # 报数信息
-        report_num = getattr(earthquake, "updates", 1)
-        is_final = getattr(earthquake, "is_final", False)
-        report_info = f"第 {report_num} 报"
-        if is_final:
-            report_info += "(最终报)"
-        lines.append(f"📋{report_info}")
-
-        # 时间
-        if earthquake.shock_time:
-            lines.append(
-                f"⏰发震时间：{CWAEEWFormatter.format_time(earthquake.shock_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = CWAEEWFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        lines.append(_report_number(earthquake))
+        _append_details(lines, earthquake, timezone, CWAEEWFormatter)
 
         # 预估最大震度
         if earthquake.scale is not None:
@@ -291,21 +163,7 @@ class CWAEEWFormatter(BaseMessageFormatter):
         if earthquake.province:
             lines.append(f"⚠️影响区域：{earthquake.province}")
 
-        # 本地烈度预估
-        if hasattr(earthquake, "raw_data") and isinstance(earthquake.raw_data, dict):
-            local_est = earthquake.raw_data.get("local_estimation")
-            if local_est:
-                dist = local_est.get("distance", 0.0)
-                inte = local_est.get("intensity", 0.0)
-                place = local_est.get("place_name", "本地")
-                desc = IntensityCalculator.get_intensity_description(inte)
-
-                lines.append("")
-                lines.append(f"📍{place}预估：")
-                lines.append(
-                    f"距离震中 {dist:.1f} km，预估最大烈度 {inte:.1f} ({desc})"
-                )
-
+        _append_local_estimation(lines, earthquake)
         return "\n".join(lines)
 
 
@@ -320,30 +178,7 @@ class CWAReportFormatter(BaseMessageFormatter):
 
         lines = ["🚨[地震报告] 台湾中央气象署"]
 
-        # 时间
-        if earthquake.shock_time:
-            lines.append(
-                f"⏰发震时间：{CWAReportFormatter.format_time(earthquake.shock_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = CWAReportFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        _append_details(lines, earthquake, timezone, CWAReportFormatter)
 
         # 图片链接 (如果有)
         if earthquake.image_uri:
@@ -388,47 +223,8 @@ class JMAEEWFormatter(BaseMessageFormatter):
         tag_str = f" [{'/'.join(header_tags)}]" if header_tags else ""
         lines = [f"🚨[紧急地震速报] [{warning_type}]{tag_str} 日本气象厅"]
 
-        # 报数信息
-        report_num = getattr(earthquake, "updates", 1)
-        is_final = getattr(earthquake, "is_final", False)
-        report_info = f"第 {report_num} 报"
-        if is_final:
-            report_info += "(最终报)"
-        lines.append(f"📋{report_info}")
-
-        # 时间
-        if earthquake.shock_time:
-            # 日本气象厅原始时间通常是 UTC+9
-            # 如果是 naive datetime，我们在这里显式视为 JST
-            display_time = earthquake.shock_time
-            if display_time.tzinfo is None:
-                # 假设 input 为 JST (UTC+9)
-                display_time = TimeConverter.parse_datetime(display_time).replace(
-                    tzinfo=TimeConverter._get_timezone("Asia/Tokyo")
-                )
-
-            lines.append(
-                f"⏰发震时间：{JMAEEWFormatter.format_time(display_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = JMAEEWFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        lines.append(_report_number(earthquake))
+        _append_details(lines, earthquake, timezone, JMAEEWFormatter, assume_jst=True)
 
         # 预估最大震度
         # Fan Studio 使用 intensity (epiIntensity)，P2P 使用 scale
@@ -477,21 +273,7 @@ class JMAEEWFormatter(BaseMessageFormatter):
                         shindo_range += f" ～ {shindo2}"
                     lines.append(f"💥预估震度范围：{shindo_range}")
 
-        # 本地烈度预估
-        if hasattr(earthquake, "raw_data") and isinstance(earthquake.raw_data, dict):
-            local_est = earthquake.raw_data.get("local_estimation")
-            if local_est:
-                dist = local_est.get("distance", 0.0)
-                inte = local_est.get("intensity", 0.0)
-                place = local_est.get("place_name", "本地")
-                desc = IntensityCalculator.get_intensity_description(inte)
-
-                lines.append("")
-                lines.append(f"📍{place}预估：")
-                lines.append(
-                    f"距离震中 {dist:.1f} km，预估最大烈度 {inte:.1f} ({desc})"
-                )
-
+        _append_local_estimation(lines, earthquake)
         return "\n".join(lines)
 
 
@@ -530,30 +312,7 @@ class CENCEarthquakeFormatter(BaseMessageFormatter):
         )
         lines = [f"🚨[地震情报] 中国地震台网 [{measurement_type}]"]
 
-        # 时间
-        if earthquake.shock_time:
-            lines.append(
-                f"⏰发震时间：{CENCEarthquakeFormatter.format_time(earthquake.shock_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = CENCEarthquakeFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        _append_details(lines, earthquake, timezone, CENCEarthquakeFormatter)
 
         # 最大烈度
         if earthquake.intensity is not None:
@@ -786,31 +545,7 @@ class USGSEarthquakeFormatter(BaseMessageFormatter):
         )
         lines = [f"🚨[地震情报] 美国地质调查局(USGS) [{measurement_type}]"]
 
-        # 时间
-        if earthquake.shock_time:
-            lines.append(
-                f"⏰发震时间：{USGSEarthquakeFormatter.format_time(earthquake.shock_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = USGSEarthquakeFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            # USGS地名已在handler中翻译成中文
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        _append_details(lines, earthquake, timezone, USGSEarthquakeFormatter)
 
         return "\n".join(lines)
 
@@ -908,30 +643,7 @@ class GlobalQuakeFormatter(BaseMessageFormatter):
         report_num = getattr(earthquake, "updates", 1)
         lines.append(f"📋第 {report_num} 报")
 
-        # 时间
-        if earthquake.shock_time:
-            lines.append(
-                f"⏰发震时间：{GlobalQuakeFormatter.format_time(earthquake.shock_time, timezone)}"
-            )
-
-        # 震中
-        if (
-            earthquake.place_name
-            and earthquake.latitude is not None
-            and earthquake.longitude is not None
-        ):
-            coords = GlobalQuakeFormatter.format_coordinates(
-                earthquake.latitude, earthquake.longitude
-            )
-            lines.append(f"📍震中：{earthquake.place_name} ({coords})")
-
-        # 震级
-        if earthquake.magnitude is not None:
-            lines.append(f"📊震级：M {earthquake.magnitude:.1f}")
-
-        # 深度
-        if earthquake.depth is not None:
-            lines.append(f"🏔️深度：{_format_depth(earthquake.depth)}")
+        _append_details(lines, earthquake, timezone, GlobalQuakeFormatter)
 
         # 预估最大烈度
         if earthquake.intensity is not None:

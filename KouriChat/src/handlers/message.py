@@ -1033,38 +1033,6 @@ class MessageHandler:
             logger.error(f"处理时间提醒和搜索失败: {str(e)}")
             return False
 
-    # def _check_time_reminder(self, content: str, chat_id: str, sender_name: str):
-    #     """检查和处理时间提醒（兼容旧接口）"""
-    #     # 避免处理系统消息
-    #     if sender_name == "System" or sender_name.lower() == "system" :
-    #         logger.debug(f"跳过时间提醒识别：{sender_name}发送的消息不处理")
-    #         return
-
-    #     try:
-    #         # 使用 time_recognition 服务识别时间
-    #         time_infos = self.time_recognition.recognize_time(content)
-    #         if time_infos:
-    #             for target_time, reminder_content in time_infos:
-    #                 logger.info(f"检测到提醒请求 - 用户: {sender_name}")
-    #                 logger.info(f"提醒时间: {target_time}, 内容: {reminder_content}")
-
-    #                 # 使用 reminder_service 创建提醒
-    #                 success = self.reminder_service.add_reminder(
-    #                     chat_id=chat_id,
-    #                     target_time=target_time,
-    #                     content=reminder_content,
-    #                     sender_name=sender_name,
-    #                     silent=True
-    #                 )
-
-    #                 if success:
-    #                     logger.info("提醒任务创建成功")
-    #                 else:
-    #                     logger.error("提醒任务创建失败")
-
-    #     except Exception as e:
-    #         logger.error(f"处理时间提醒失败: {str(e)}")
-
     def add_to_queue(self, chat_id: str, content: str, sender_name: str,
                      username: str, is_group: bool = False):
         """添加消息到队列（兼容旧接口）"""

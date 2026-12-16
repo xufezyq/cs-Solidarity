@@ -12,11 +12,9 @@ import re
 import json
 import logging
 import requests
-import hashlib
 import hmac
 import base64
 import time
-import random
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple, Union
 
@@ -222,26 +220,6 @@ class Updater:
         except Exception as e:
             logger.error(f"Failed to fetch update information: {str(e)}")
             return {"error": f"Failed to fetch update information: {str(e)}"}
-    
-    def _generate_client_id(self) -> str:
-        """
-        Generate a unique client ID for update requests.
-        
-        Returns:
-            str: A unique client ID.
-        """
-        # Use machine-specific information to generate a consistent ID
-        machine_id = ""
-        try:
-            import platform
-            system_info = platform.uname()
-            machine_id = f"{system_info.system}-{system_info.node}-{system_info.machine}"
-        except:
-            # Fallback to a random ID if platform info is not available
-            machine_id = f"unknown-{random.randint(10000, 99999)}"
-        
-        # Hash the machine ID to anonymize it
-        return hashlib.sha256(machine_id.encode()).hexdigest()[:16]
     
     def check_for_updates(self) -> Dict[str, Any]:
         """

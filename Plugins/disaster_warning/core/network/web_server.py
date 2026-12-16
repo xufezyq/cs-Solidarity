@@ -226,45 +226,7 @@ class WebAdminServer:
                         {"error": "统计管理器未初始化"}, status_code=503
                     )
 
-                stats = self.disaster_service.statistics_manager.stats
-                return {
-                    "total_received": stats.get("total_received", 0),
-                    "total_events": stats.get("total_events", 0),
-                    "start_time": stats.get("start_time", ""),
-                    "last_updated": stats.get("last_updated", ""),
-                    "by_type": dict(stats.get("by_type", {})),
-                    "by_source": dict(stats.get("by_source", {})),
-                    "earthquake_stats": {
-                        "by_magnitude": dict(
-                            stats.get("earthquake_stats", {}).get("by_magnitude", {})
-                        ),
-                        "by_region": dict(
-                            stats.get("earthquake_stats", {}).get("by_region", {})
-                        ),
-                        "max_magnitude": stats.get("earthquake_stats", {}).get(
-                            "max_magnitude"
-                        ),
-                    },
-                    "weather_stats": {
-                        "by_level": dict(
-                            stats.get("weather_stats", {}).get("by_level", {})
-                        ),
-                        "by_type": dict(
-                            stats.get("weather_stats", {}).get("by_type", {})
-                        ),
-                        "by_region": dict(
-                            stats.get("weather_stats", {}).get("by_region", {})
-                        ),
-                    },
-                    "log_stats": self.disaster_service.message_logger.get_log_summary()
-                    if self.disaster_service.message_logger
-                    else {},
-                    "recent_pushes": stats.get("recent_pushes", [])[
-                        :50
-                    ],  # 取最新的50条
-                    "session_stats": stats.get("session_stats", {}),
-                    "timestamp": datetime.now().isoformat(),
-                }
+                return self._statistics_data(realtime=False)
             except Exception as e:
                 logger.error(f"[灾害预警] 获取统计失败: {e}")
                 return JSONResponse({"error": str(e)}, status_code=500)
@@ -323,70 +285,8 @@ class WebAdminServer:
                         {"error": "WebSocket 管理器未初始化"}, status_code=503
                     )
 
-                # 获取实际连接状态
-                actual_connections = (
-                    self.disaster_service.ws_manager.get_all_connections_status()
-                )
-
-                # 获取子数据源状态
-                status_data = self.disaster_service.get_service_status()
-                sub_source_status = status_data.get("sub_source_status", {})
-
-                # 获取所有预期的数据源
-                expected_sources = self._get_expected_data_sources()
-
-                # 数据源内部名称 -> 配置键的映射
-                source_config_key = self._SOURCE_CONFIG_KEY
-                data_sources_config = self.config.get("data_sources", {})
-
-                # 合并：确保所有预期的数据源都显示，未连接的标记为 disconnected
-                merged_connections = {}
-                for source_name, display_name in expected_sources.items():
-                    conn_info = {}
-
-                    if source_name in actual_connections:
-                        conn_info = actual_connections[
-                            source_name
-                        ].copy()  # 复制以避免修改原始引用
-                    else:
-                        # 数据源已配置但未连接
-                        conn_info = {
-                            "connected": False,
-                            "retry_count": 0,
-                            "has_handler": False,
-                            "status": "未连接",
-                        }
-
-                    # 注入是否启用标志
-                    cfg_key = source_config_key.get(source_name, source_name)
-                    conn_info["enabled"] = bool(
-                        data_sources_config.get(cfg_key, {}).get("enabled", False)
-                    )
-
-                    # 注入延迟信息（从缓存中读取）
-                    latency = self._latency_cache.get(source_name)
-                    conn_info["latency"] = latency  # 单位：毫秒，None表示无法测量
-
-                    # 注入子数据源状态
-                    if source_name == "fan_studio_all":
-                        conn_info["sub_sources"] = sub_source_status.get(
-                            "fan_studio", {}
-                        )
-                    elif source_name == "p2p_main":
-                        conn_info["sub_sources"] = sub_source_status.get(
-                            "p2p_earthquake", {}
-                        )
-                    elif source_name == "wolfx_all":
-                        conn_info["sub_sources"] = sub_source_status.get("wolfx", {})
-                    elif source_name == "global_quake":
-                        conn_info["sub_sources"] = sub_source_status.get(
-                            "global_quake", {}
-                        )
-
-                    merged_connections[display_name] = conn_info
-
                 return {
-                    "connections": merged_connections,
+                    "connections": self._connection_data(),
                     "timestamp": datetime.now().isoformat(),
                 }
             except Exception as e:
@@ -674,31 +574,8 @@ class WebAdminServer:
                 ):
                     return {"earthquakes": [], "timestamp": datetime.now().isoformat()}
 
-                # 从统计管理器获取最近的地震事件
-                stats = self.disaster_service.statistics_manager.stats
-                recent_pushes = stats.get("recent_pushes", [])
-
-                earthquakes = []
-                for push in recent_pushes:
-                    if push.get("type") == "earthquake":
-                        eq_data = {
-                            "id": push.get("event_id", ""),  # 修正：使用 event_id
-                            "latitude": push.get("latitude"),
-                            "longitude": push.get("longitude"),
-                            "magnitude": push.get("magnitude"),
-                            "place": push.get("description", "未知位置"),
-                            "time": push.get("time", ""),
-                            "source": push.get("source", ""),
-                        }
-                        # 只添加有坐标的地震
-                        if (
-                            eq_data["latitude"] is not None
-                            and eq_data["longitude"] is not None
-                        ):
-                            earthquakes.append(eq_data)
-
                 return {
-                    "earthquakes": earthquakes,
+                    "earthquakes": self._earthquake_data(),
                     "timestamp": datetime.now().isoformat(),
                 }
             except Exception as e:
@@ -1194,6 +1071,77 @@ class WebAdminServer:
             if ws in self._ws_connections:
                 self._ws_connections.remove(ws)
 
+    def _statistics_data(self, *, realtime: bool) -> dict:
+        """HTTP 额外返回接收量和时间，实时推送保留更多近期记录。"""
+        stats = self.disaster_service.statistics_manager.stats
+        data = {}
+        if not realtime:
+            data["total_received"] = stats.get("total_received", 0)
+        data["total_events"] = stats.get("total_events", 0)
+        if not realtime:
+            data["start_time"] = stats.get("start_time", "")
+            data["last_updated"] = stats.get("last_updated", "")
+
+        data["by_type"] = dict(stats.get("by_type", {}))
+        data["by_source"] = dict(stats.get("by_source", {}))
+        quake = stats.get("earthquake_stats", {})
+        data["earthquake_stats"] = {
+            "by_magnitude": dict(quake.get("by_magnitude", {})),
+            "by_region": dict(quake.get("by_region", {})),
+            "max_magnitude": quake.get("max_magnitude"),
+        }
+        weather = stats.get("weather_stats", {})
+        data["weather_stats"] = {
+            key: dict(weather.get(key, {})) for key in ("by_level", "by_type", "by_region")
+        }
+        message_logger = self.disaster_service.message_logger
+        data["log_stats"] = message_logger.get_log_summary() if message_logger else {}
+        limit = 250 if realtime else 50
+        data["recent_pushes"] = stats.get("recent_pushes", [])[:limit]
+        data["session_stats"] = stats.get("session_stats", {})
+        if not realtime:
+            data["timestamp"] = datetime.now().isoformat()
+        return data
+
+    def _connection_data(self) -> dict:
+        """包含尚未连接的数据源，仅读取缓存延迟。"""
+        actual = self.disaster_service.ws_manager.get_all_connections_status()
+        status = self.disaster_service.get_service_status()
+        sub_sources = status.get("sub_source_status", {})
+        sources = self.config.get("data_sources", {})
+        connections = {}
+        for name, display in self._get_expected_data_sources().items():
+            if name in actual:
+                info = actual[name].copy()
+            else:
+                info = {"connected": False, "retry_count": 0, "has_handler": False, "status": "未连接"}
+            key = self._SOURCE_CONFIG_KEY.get(name, name)
+            info["enabled"] = bool(sources.get(key, {}).get("enabled", False))
+            info["latency"] = self._latency_cache.get(name)
+            if name in self._SOURCE_CONFIG_KEY:
+                info["sub_sources"] = sub_sources.get(key, {})
+            connections[display] = info
+        return connections
+
+    def _earthquake_data(self) -> list:
+        """地球视图只显示有经纬度的地震事件。"""
+        stats = self.disaster_service.statistics_manager.stats
+        return [
+            {
+                "id": push.get("event_id", ""),
+                "latitude": push["latitude"],
+                "longitude": push["longitude"],
+                "magnitude": push.get("magnitude"),
+                "place": push.get("description", "未知位置"),
+                "time": push.get("time", ""),
+                "source": push.get("source", ""),
+            }
+            for push in stats.get("recent_pushes", [])
+            if push.get("type") == "earthquake"
+            and push.get("latitude") is not None
+            and push.get("longitude") is not None
+        ]
+
     async def _get_realtime_data(self) -> dict:
         """获取实时数据用于 WebSocket 推送"""
         result = {"timestamp": datetime.now().isoformat()}
@@ -1220,126 +1168,21 @@ class WebAdminServer:
         # 统计数据
         try:
             if self.disaster_service and self.disaster_service.statistics_manager:
-                stats = self.disaster_service.statistics_manager.stats
-                result["statistics"] = {
-                    "total_events": stats.get("total_events", 0),
-                    "by_type": dict(stats.get("by_type", {})),
-                    "by_source": dict(stats.get("by_source", {})),
-                    "earthquake_stats": {
-                        "by_magnitude": dict(
-                            stats.get("earthquake_stats", {}).get("by_magnitude", {})
-                        ),
-                        "by_region": dict(
-                            stats.get("earthquake_stats", {}).get("by_region", {})
-                        ),
-                        "max_magnitude": stats.get("earthquake_stats", {}).get(
-                            "max_magnitude"
-                        ),
-                    },
-                    "weather_stats": {
-                        "by_level": dict(
-                            stats.get("weather_stats", {}).get("by_level", {})
-                        ),
-                        "by_type": dict(
-                            stats.get("weather_stats", {}).get("by_type", {})
-                        ),
-                        "by_region": dict(
-                            stats.get("weather_stats", {}).get("by_region", {})
-                        ),
-                    },
-                    "log_stats": self.disaster_service.message_logger.get_log_summary()
-                    if self.disaster_service and self.disaster_service.message_logger
-                    else {},
-                    "recent_pushes": stats.get("recent_pushes", [])[:250],
-                    "session_stats": stats.get("session_stats", {}),
-                }
+                result["statistics"] = self._statistics_data(realtime=True)
         except Exception as e:
             logger.debug(f"[灾害预警] 获取统计数据失败: {e}")
 
         # 连接状态
         try:
             if self.disaster_service and self.disaster_service.ws_manager:
-                actual_connections = (
-                    self.disaster_service.ws_manager.get_all_connections_status()
-                )
-
-                # 获取子数据源状态
-                status_data = self.disaster_service.get_service_status()
-                sub_source_status = status_data.get("sub_source_status", {})
-
-                expected_sources = self._get_expected_data_sources()
-
-                # WebSocket推送时使用缓存的延迟数据，不执行ping
-                source_config_key = self._SOURCE_CONFIG_KEY
-                data_sources_config = self.config.get("data_sources", {})
-                merged_connections = {}
-                for source_name, display_name in expected_sources.items():
-                    conn_info = {}
-
-                    if source_name in actual_connections:
-                        conn_info = actual_connections[source_name].copy()
-                    else:
-                        conn_info = {
-                            "connected": False,
-                            "retry_count": 0,
-                            "has_handler": False,
-                            "status": "未连接",
-                        }
-
-                    # 注入是否启用标志（与 /api/connections 保持一致）
-                    cfg_key = source_config_key.get(source_name, source_name)
-                    conn_info["enabled"] = bool(
-                        data_sources_config.get(cfg_key, {}).get("enabled", False)
-                    )
-
-                    # 使用缓存的延迟信息
-                    conn_info["latency"] = self._latency_cache.get(source_name)
-
-                    # 注入子数据源状态
-                    if source_name == "fan_studio_all":
-                        conn_info["sub_sources"] = sub_source_status.get(
-                            "fan_studio", {}
-                        )
-                    elif source_name == "p2p_main":
-                        conn_info["sub_sources"] = sub_source_status.get(
-                            "p2p_earthquake", {}
-                        )
-                    elif source_name == "wolfx_all":
-                        conn_info["sub_sources"] = sub_source_status.get("wolfx", {})
-                    elif source_name == "global_quake":
-                        conn_info["sub_sources"] = sub_source_status.get(
-                            "global_quake", {}
-                        )
-
-                    merged_connections[display_name] = conn_info
-
-                result["connections"] = merged_connections
+                result["connections"] = self._connection_data()
         except Exception as e:
             logger.debug(f"[灾害预警] 获取连接状态失败: {e}")
 
         # 地震数据
         try:
             if self.disaster_service and self.disaster_service.statistics_manager:
-                stats = self.disaster_service.statistics_manager.stats
-                recent_pushes = stats.get("recent_pushes", [])
-                earthquakes = []
-                for push in recent_pushes:
-                    if push.get("type") == "earthquake":
-                        eq_data = {
-                            "id": push.get("event_id", ""),
-                            "latitude": push.get("latitude"),
-                            "longitude": push.get("longitude"),
-                            "magnitude": push.get("magnitude"),
-                            "place": push.get("description", "未知位置"),
-                            "time": push.get("time", ""),
-                            "source": push.get("source", ""),
-                        }
-                        if (
-                            eq_data["latitude"] is not None
-                            and eq_data["longitude"] is not None
-                        ):
-                            earthquakes.append(eq_data)
-                result["earthquakes"] = earthquakes
+                result["earthquakes"] = self._earthquake_data()
         except Exception as e:
             logger.debug(f"[灾害预警] 获取地震数据失败: {e}")
 
@@ -1400,21 +1243,12 @@ class WebAdminServer:
         Returns:
             dict: 内部连接名称 -> 显示名称 的映射
         """
-        expected = {}
-
-        # FAN Studio
-        expected["fan_studio_all"] = "FAN Studio"
-
-        # P2P
-        expected["p2p_main"] = "P2P地震情報"
-
-        # Wolfx
-        expected["wolfx_all"] = "Wolfx"
-
-        # Global Quake
-        expected["global_quake"] = "Global Quake"
-
-        return expected
+        return {
+            "fan_studio_all": "FAN Studio",
+            "p2p_main": "P2P地震情報",
+            "wolfx_all": "Wolfx",
+            "global_quake": "Global Quake",
+        }
 
     def _get_data_source_host(self, source_name: str) -> str | None:
         """获取数据源的主机名（用于ping）

@@ -218,21 +218,6 @@ class ImageHandler:
             logger.error(f"提示词扩展失败: {str(e)}")
             return prompt
 
-    def _translate_prompt(self, prompt: str) -> str:
-        """简单中译英处理（实际可接入翻译API）"""
-        # 简易替换常见中文词汇
-        translations = {
-            "女孩": "girl",
-            "男孩": "boy",
-            "风景": "landscape",
-            "赛博朋克": "cyberpunk",
-            "卡通": "cartoon style",
-            "写实": "photorealistic",
-        }
-        for cn, en in translations.items():
-            prompt = prompt.replace(cn, en)
-        return prompt
-
     def _generate_dynamic_negatives(self, prompt: str) -> List[str]:
         """生成动态负面提示词"""
         try:

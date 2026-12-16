@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 from pathlib import Path
 from core import wechat_instance
+from cs2_platforms.daily_totals import NICKNAME
 from cs2_platforms.cs2_pw.pw_reporter import PwStatsReporter
 from cs2_platforms.cs2_official.official_reporter import OfficialStatsReporter
 from cs2_platforms.cs2_5e.request import FiveEApi
@@ -1847,145 +1848,68 @@ class SteamAuto(BaseInstance):
         return notifications
 
     def format_pw_daily_stats_message(self, pw_stats_data):
-        """格式化今日完美平台战绩统计信息"""
-        if not pw_stats_data:
+        return self._format_daily_text("pw", pw_stats_data, "完美平台")
+
+    def format_5e_daily_stats_message(self, fivee_stats_data):
+        return self._format_daily_text("5e", fivee_stats_data, "5E 平台")
+
+    def format_official_daily_stats_message(self, official_stats_data):
+        return self._format_daily_text("official", official_stats_data, "官匹平台")
+
+    @staticmethod
+    def _daily_average(stats, field, count):
+        return stats.get(field, 0.0) / count if count else 0
+
+    def _daily_record(self, stats, count):
+        wins = stats.get("wins", 0)
+        draws = stats.get("draws", 0)
+        record = f"{wins}胜{stats.get('losses', 0)}负"
+        if draws > 0:
+            record += f"{draws}平"
+        kills, deaths = stats.get("total_kills", 0), stats.get("total_deaths", 0)
+        kd = kills / deaths if deaths > 0 else kills
+        rating = self._daily_average(stats, "total_rating", count)
+        rate = wins / count * 100 if count else 0
+        return record, rate, kd, rating
+
+    def _format_daily_text(self, platform, players, title):
+        if not players:
             return None
-        
-        today = datetime.now().strftime("%m月%d日")
-        lines = [f"⚔️ 完美平台统计 {today}", ""]
+        lines = [f"⚔️ {title}统计 {datetime.now():%m月%d日}", ""]
 
-        sorted_friends = sorted(pw_stats_data.items(), key=lambda x: x[1]['match_count'], reverse=True)
+        # 旧文字版仅按场次排序，同场次保留原顺序。
+        def order(stats):
+            return stats["match_count"] if platform == "pw" else stats.get("match_count", 0)
 
-        for steam_id, stats in sorted_friends:
-            nickname = stats.get('pw_nickname', '未知好友')
-            match_count = stats.get('match_count', 0)
-            if match_count == 0:
+        for stats in sorted(players.values(), key=order, reverse=True):
+            count = stats.get("match_count", 0)
+            if count == 0:
                 continue
-
-            wins = stats.get('wins', 0)
-            losses = stats.get('losses', 0)
-            draws = stats.get('draws', 0)
-            total_score_change = stats.get('total_score_change', 0)
-            total_stars_change = stats.get('total_stars_change', 0)
-            total_kills = stats.get('total_kills', 0)
-            total_deaths = stats.get('total_deaths', 0)
-            total_assists = stats.get('total_assists', 0)
-            total_rating = stats.get('total_rating', 0.0)
-            total_we = stats.get('total_we', 0)
-
-            avg_rating = total_rating / match_count if match_count > 0 else 0
-            avg_we = total_we / match_count if match_count > 0 else 0
-            kd = total_kills / total_deaths if total_deaths > 0 else total_kills
-
-            score_sign = '+' if total_score_change >= 0 else ''
-            stars_sign = '+' if total_stars_change >= 0 else ''
-            score_summary = f"分数{score_sign}{total_score_change}  ⭐{stars_sign}{total_stars_change}"
-            win_rate = wins / match_count * 100 if match_count > 0 else 0
-
-            # 胜率颜色指示
-            wr_emoji = '🟢' if win_rate >= 60 else ('🟡' if win_rate >= 40 else '🔴')
-
-            lines.append(f"👤 {nickname}  {match_count}场")
-            if draws > 0:
-                lines.append(f"  {wr_emoji} {wins}胜{losses}负{draws}平 ({win_rate:.0f}%)  {score_summary}")
+            name = stats.get(NICKNAME[platform], "未知好友")
+            # 完美文字版对非正场次的场均值按零处理。
+            divisor = 0 if platform == "pw" and not count > 0 else count
+            record, rate, kd, rating = self._daily_record(stats, divisor)
+            indicator = "🟢" if rate >= 60 else ("🟡" if rate >= 40 else "🔴")
+            result = f"  {indicator} {record} ({rate:.0f}%)"
+            metrics = f"  K/D: {kd:.1f}  RT: {rating:.2f}"
+            if platform == "pw":
+                score = stats.get("total_score_change", 0)
+                stars = stats.get("total_stars_change", 0)
+                result += f"  分数{'+' if score >= 0 else ''}{score}  ⭐{'+' if stars >= 0 else ''}{stars}"
+                we = self._daily_average(stats, "total_we", divisor)
+                metrics += f"  WE: {we:.1f}"
+            elif platform == "5e":
+                elo = stats.get("total_elo_change", 0.0)
+                result += f"  ELO {'+' if elo >= 0 else ''}{elo:.2f}"
+                rws = self._daily_average(stats, "total_rws", count)
+                adr = self._daily_average(stats, "total_adr", count)
+                metrics += f"  RWS: {rws:.2f}  ADR: {adr:.1f}"
             else:
-                lines.append(f"  {wr_emoji} {wins}胜{losses}负 ({win_rate:.0f}%)  {score_summary}")
-            lines.append(f"  K/D: {kd:.1f}  RT: {avg_rating:.2f}  WE: {avg_we:.1f}")
-            lines.append("")
-
-        if len(lines) <= 2:
-            return None
-
-        return "\n".join(lines)
-
-    # 旧版文字排行榜 formatter 保留，后续如需恢复“直接发送文本”的状态，
-    # 可将下面整段取消注释，并替换当前的 format_pw_leaderboard_message。
-    #
-    # def format_pw_leaderboard_message(self, history_stats_data):
-    #     """格式化完美平台历史战绩排行榜（紧凑版）"""
-    #     if not history_stats_data:
-    #         return None
-    #
-    #     valid_players = {sid: d for sid, d in history_stats_data.items()
-    #                     if d.get('max_kills', 0) > 0 or d.get('max_rating', 0) > 0 or d.get('max_we', 0) > 0}
-    #     if not valid_players:
-    #         return None
-    #
-    #     # 定义排行榜类别（只保留 max 类，最低数据类别已屏蔽播报）
-    #     categories = [
-    #         ('🔫 击杀王',   'max_kills',   True,  '杀'),
-    #         ('💀 唐宋八大家','max_deaths', True,  '死'),
-    #         ('👑 RT 之神',   'max_rating',  True,  ''),
-    #         ('⚡ PW RT 之神','max_pw_rating',True, ''),
-    #         ('💪 WE 之神',   'max_we',      True,  ''),
-    #         ('🎖️ 得分王',   'max_score',   True,  '分'),
-    #     ]
-    #     # 旧版（含 min 类，恢复时取消注释）:
-    #     # categories = [
-    #     #     ('🔫 击杀王',   'max_kills',   True,  '杀'),
-    #     #     ('🤪 精神支持', 'min_kills',   False, '杀'),
-    #     #     ('💀 唐宋八大家','max_deaths', True,  '死'),
-    #     #     ('🦎 怯战蜥蜴', 'min_deaths',  False, '死'),
-    #     #     ('👑 RT 之神',   'max_rating',  True,  ''),
-    #     #     ('🧸 吉祥物',   'min_rating',  False, ''),
-    #     #     ('⚡ PW RT 之神','max_pw_rating',True, ''),
-    #     #     ('❓ 纯路人',   'min_pw_rating',False, ''),
-    #     #     ('💪 WE 之神',   'max_we',      True,  ''),
-    #     #     ('😅 不懂装懂', 'min_we',      False, ''),
-    #     #     ('🎖️ 得分王',   'max_score',   True,  '分'),
-    #     #     ('🗑️ 吊车尾',   'min_score',   False, '分'),
-    #     # ]
-    #
-    #     lines = ["🏆 历史战绩排行榜", ""]
-    #     # 按顺序定义每组包含的 emoji，每个元素是一个 emoji 列表
-    #     # 只有在组的首个 emoji 出现时才切换组（避免屏蔽的 emoji 导致的错误分组）
-    #     category_groups = [
-    #         ['🔫'],      # 击杀类
-    #         ['💀'],      # 死亡类
-    #         ['👑'],      # Rating 类
-    #         ['⚡'],      # PW Rating
-    #         ['💪'],      # WE 类
-    #         ['🎯'],      # 得分类
-    #     ]
-    #     # 旧版（含 min 类的完整分组）:
-    #     # category_groups = [
-    #     #     ['🔫', '🤪'],      # 击杀类
-    #     #     ['💀', '🦎'],      # 死亡类
-    #     #     ['👑', '🧸'],      # Rating 类
-    #     #     ['⚡' , '❓'],      # PW Rating
-    #     #     ['💪', '😅'],      # WE 类
-    #     #     ['🎯', '🗑️'],      # 得分类
-    #     # ]
-    #
-    #     current_group = 0
-    #     for label, field, is_max, unit in categories:
-    #         emoji = label.split()[0]
-    #
-    #         # 检查是否需要切换到下一组
-    #         while current_group < len(category_groups) and emoji not in category_groups[current_group]:
-    #             current_group += 1
-    #             if current_group < len(category_groups):
-    #                 lines.append("")  # 在组之间添加空行
-    #
-    #         if is_max:
-    #             candidates = [(sid, d.get(field, 0)) for sid, d in valid_players.items() if d.get(field, 0) > 0]
-    #             if not candidates:
-    #                 continue
-    #             best_sid, best_val = max(candidates, key=lambda x: x[1])
-    #         else:
-    #             candidates = [(sid, d.get(field, 9999)) for sid, d in valid_players.items() if 0 < d.get(field, 9999) < 9999]
-    #             if not candidates:
-    #                 continue
-    #             best_sid, best_val = min(candidates, key=lambda x: x[1])
-    #
-    #         nick = valid_players[best_sid].get('pw_nickname', '?')
-    #         val_str = f"{best_val:.2f}" if isinstance(best_val, float) and not unit else str(int(best_val))
-    #         lines.append(f"  {label}  {nick} {val_str}{unit}")
-    #
-    #     if len(lines) <= 2:
-    #         return None
-    #
-    #     return "\n".join(lines)
+                rws = self._daily_average(stats, "total_rws", count)
+                kast = self._daily_average(stats, "total_kast", count)
+                metrics += f"  RWS: {rws:.1f}  KAST: {kast:.0f}%"
+            lines.extend((f"👤 {name}  {count}场", result, metrics, ""))
+        return "\n".join(lines) if len(lines) > 2 else None
 
     def _get_pw_leaderboard_rows(self, history_stats_data):
         """整理完美平台历史战绩排行榜数据。"""
@@ -2051,264 +1975,66 @@ class SteamAuto(BaseInstance):
         return "\n".join(lines)
 
     def build_pw_daily_stats_html(self, pw_stats_data, archived=None):
-        """生成今日完美平台战绩 HTML。"""
-        if not pw_stats_data:
-            return None
-
-        cards = []
-        sorted_friends = sorted(
-            pw_stats_data.items(),
-            key=lambda x: (x[1].get('match_count', 0), x[1].get('wins', 0)),
-            reverse=True,
-        )
-
-        for steam_id, stats in sorted_friends:
-            match_count = stats.get('match_count', 0)
-            if match_count == 0:
-                continue
-
-            nickname = html.escape(stats.get('pw_nickname', '未知好友'))
-            wins = stats.get('wins', 0)
-            losses = stats.get('losses', 0)
-            draws = stats.get('draws', 0)
-            total_score_change = stats.get('total_score_change', 0)
-            total_stars_change = stats.get('total_stars_change', 0)
-            total_kills = stats.get('total_kills', 0)
-            total_deaths = stats.get('total_deaths', 0)
-            total_rating = stats.get('total_rating', 0.0)
-            total_we = stats.get('total_we', 0)
-
-            kd = total_kills / total_deaths if total_deaths > 0 else total_kills
-            avg_rating = total_rating / match_count if match_count else 0
-            avg_we = total_we / match_count if match_count else 0
-            win_rate = wins / match_count * 100 if match_count else 0
-            tone = 'good' if win_rate >= 60 else ('mid' if win_rate >= 40 else 'bad')
-            record = f"{wins}胜{losses}负"
-            if draws > 0:
-                record += f"{draws}平"
-
-            cards.append(f"""<article class="pw-player">
-  <div class="pw-top">
-    <div>
-      <div class="player-name">{self._daily_avatar(steam_id, html.unescape(nickname), "pw")}<span class="daily-name">{nickname}</span></div>
-      <div class="player-sub">{match_count} 场对局</div>
-    </div>
-    <div class="win-pill {tone}">{win_rate:.0f}%</div>
-  </div>
-  <div class="record-line">{record}<span>分数 {digest.metric(stats, total_score_change, '+g', 'total_score_change')}</span><span>星 {digest.metric(stats, total_stars_change, '+g', 'total_stars_change')}</span></div>
-  <div class="stat-strip">
-    <div><span>K/D</span><strong>{digest.metric(stats, kd, '.1f', 'total_kills', 'total_deaths')}</strong></div>
-    <div><span>RT</span><strong>{digest.metric(stats, avg_rating, '.2f', 'total_rating')}</strong></div>
-    <div><span>WE</span><strong>{digest.metric(stats, avg_we, '.1f', 'total_we')}</strong></div>
-  </div>
-  {digest.personal_card("pw", (archived or {}).get(("pw", steam_id), []), stats)}
-</article>""")
-
-        if not cards:
-            return None
-
-        return '<div class="pw-grid">' + ''.join(cards) + '</div>'
-
-    def format_5e_daily_stats_message(self, fivee_stats_data):
-        """格式化今日 5E 战绩统计信息"""
-        if not fivee_stats_data:
-            return None
-
-        today = datetime.now().strftime("%m月%d日")
-        lines = [f"⚔️ 5E 平台统计 {today}", ""]
-        sorted_friends = sorted(fivee_stats_data.items(), key=lambda x: x[1].get('match_count', 0), reverse=True)
-
-        for _, stats in sorted_friends:
-            match_count = stats.get('match_count', 0)
-            if match_count == 0:
-                continue
-            nickname = stats.get('fivee_nickname', '未知好友')
-            wins = stats.get('wins', 0)
-            losses = stats.get('losses', 0)
-            draws = stats.get('draws', 0)
-            total_elo_change = stats.get('total_elo_change', 0.0)
-            total_kills = stats.get('total_kills', 0)
-            total_deaths = stats.get('total_deaths', 0)
-            total_rating = stats.get('total_rating', 0.0)
-            total_rws = stats.get('total_rws', 0.0)
-            total_adr = stats.get('total_adr', 0.0)
-
-            avg_rating = total_rating / match_count if match_count else 0
-            avg_rws = total_rws / match_count if match_count else 0
-            avg_adr = total_adr / match_count if match_count else 0
-            kd = total_kills / total_deaths if total_deaths > 0 else total_kills
-            win_rate = wins / match_count * 100 if match_count else 0
-            wr_emoji = '🟢' if win_rate >= 60 else ('🟡' if win_rate >= 40 else '🔴')
-            elo_sign = '+' if total_elo_change >= 0 else ''
-
-            lines.append(f"👤 {nickname}  {match_count}场")
-            if draws > 0:
-                lines.append(f"  {wr_emoji} {wins}胜{losses}负{draws}平 ({win_rate:.0f}%)  ELO {elo_sign}{total_elo_change:.2f}")
-            else:
-                lines.append(f"  {wr_emoji} {wins}胜{losses}负 ({win_rate:.0f}%)  ELO {elo_sign}{total_elo_change:.2f}")
-            lines.append(f"  K/D: {kd:.1f}  RT: {avg_rating:.2f}  RWS: {avg_rws:.2f}  ADR: {avg_adr:.1f}")
-            lines.append("")
-
-        if len(lines) <= 2:
-            return None
-        return "\n".join(lines)
+        return self._build_platform_cards("pw", pw_stats_data, archived)
 
     def build_5e_daily_stats_html(self, fivee_stats_data, archived=None):
-        """生成今日 5E 战绩 HTML。"""
-        if not fivee_stats_data:
-            return None
-
-        cards = []
-        sorted_friends = sorted(
-            fivee_stats_data.items(),
-            key=lambda x: (x[1].get('match_count', 0), x[1].get('wins', 0)),
-            reverse=True,
-        )
-
-        for steam_id, stats in sorted_friends:
-            match_count = stats.get('match_count', 0)
-            if match_count == 0:
-                continue
-
-            nickname = html.escape(stats.get('fivee_nickname', '未知好友'))
-            wins = stats.get('wins', 0)
-            losses = stats.get('losses', 0)
-            draws = stats.get('draws', 0)
-            total_elo_change = stats.get('total_elo_change', 0.0)
-            total_kills = stats.get('total_kills', 0)
-            total_deaths = stats.get('total_deaths', 0)
-            total_rating = stats.get('total_rating', 0.0)
-            total_rws = stats.get('total_rws', 0.0)
-
-            kd = total_kills / total_deaths if total_deaths > 0 else total_kills
-            avg_rating = total_rating / match_count if match_count else 0
-            avg_rws = total_rws / match_count if match_count else 0
-            win_rate = wins / match_count * 100 if match_count else 0
-            tone = 'good' if win_rate >= 60 else ('mid' if win_rate >= 40 else 'bad')
-            record = f"{wins}胜{losses}负"
-            if draws > 0:
-                record += f"{draws}平"
-
-            cards.append(f"""<article class="pw-player">
-  <div class="pw-top">
-    <div>
-      <div class="player-name">{self._daily_avatar(steam_id, html.unescape(nickname), "5e")}<span class="daily-name">{nickname}</span></div>
-      <div class="player-sub">{match_count} 场对局</div>
-    </div>
-    <div class="win-pill {tone}">{win_rate:.0f}%</div>
-  </div>
-  <div class="record-line">{record}<span>ELO {digest.metric(stats, total_elo_change, '+.2f', 'total_elo_change')}</span><span>RWS {digest.metric(stats, avg_rws, '.2f', 'total_rws')}</span></div>
-  <div class="stat-strip">
-    <div><span>K/D</span><strong>{digest.metric(stats, kd, '.1f', 'total_kills', 'total_deaths')}</strong></div>
-    <div><span>RT</span><strong>{digest.metric(stats, avg_rating, '.2f', 'total_rating')}</strong></div>
-  </div>
-  {digest.personal_card("5e", (archived or {}).get(("5e", steam_id), []), stats)}
-</article>""")
-
-        if not cards:
-            return None
-        return '<div class="pw-grid">' + ''.join(cards) + '</div>'
-
-    def format_official_daily_stats_message(self, official_stats_data):
-        """格式化今日官匹战绩统计信息"""
-        if not official_stats_data:
-            return None
-
-        today = datetime.now().strftime("%m月%d日")
-        lines = [f"⚔️ 官匹平台统计 {today}", ""]
-        sorted_friends = sorted(official_stats_data.items(), key=lambda x: x[1].get('match_count', 0), reverse=True)
-
-        for _, stats in sorted_friends:
-            match_count = stats.get('match_count', 0)
-            if match_count == 0:
-                continue
-            nickname = stats.get('official_nickname', '未知好友')
-            wins = stats.get('wins', 0)
-            losses = stats.get('losses', 0)
-            draws = stats.get('draws', 0)
-            total_kills = stats.get('total_kills', 0)
-            total_deaths = stats.get('total_deaths', 0)
-            total_rating = stats.get('total_rating', 0.0)
-            total_rws = stats.get('total_rws', 0.0)
-            total_kast = stats.get('total_kast', 0.0)
-
-            avg_rating = total_rating / match_count if match_count else 0
-            avg_rws = total_rws / match_count if match_count else 0
-            avg_kast = total_kast / match_count if match_count else 0
-            kd = total_kills / total_deaths if total_deaths > 0 else total_kills
-            win_rate = wins / match_count * 100 if match_count else 0
-            wr_emoji = '🟢' if win_rate >= 60 else ('🟡' if win_rate >= 40 else '🔴')
-
-            lines.append(f"👤 {nickname}  {match_count}场")
-            if draws > 0:
-                lines.append(f"  {wr_emoji} {wins}胜{losses}负{draws}平 ({win_rate:.0f}%)")
-            else:
-                lines.append(f"  {wr_emoji} {wins}胜{losses}负 ({win_rate:.0f}%)")
-            lines.append(f"  K/D: {kd:.1f}  RT: {avg_rating:.2f}  RWS: {avg_rws:.1f}  KAST: {avg_kast:.0f}%")
-            lines.append("")
-
-        if len(lines) <= 2:
-            return None
-        return "\n".join(lines)
+        return self._build_platform_cards("5e", fivee_stats_data, archived)
 
     def build_official_daily_stats_html(self, official_stats_data, archived=None):
-        """生成今日官匹战绩 HTML。"""
-        if not official_stats_data:
+        return self._build_platform_cards("official", official_stats_data, archived)
+
+    def _build_platform_cards(self, platform, players, archived):
+        if not players:
             return None
-
         cards = []
-        sorted_friends = sorted(
-            official_stats_data.items(),
-            key=lambda x: (x[1].get('match_count', 0), x[1].get('wins', 0)),
-            reverse=True,
-        )
-
-        for steam_id, stats in sorted_friends:
-            match_count = stats.get('match_count', 0)
-            if match_count == 0:
+        friends = sorted(players.items(), reverse=True,
+                         key=lambda item: (item[1].get("match_count", 0), item[1].get("wins", 0)))
+        for steam_id, stats in friends:
+            count = stats.get("match_count", 0)
+            if count == 0:
                 continue
+            name = stats.get(NICKNAME[platform], "未知好友")
+            record, rate, kd, rating = self._daily_record(stats, count)
+            tone = "good" if rate >= 60 else ("mid" if rate >= 40 else "bad")
+            metrics = [
+                ("K/D", digest.metric(stats, kd, ".1f", "total_kills", "total_deaths")),
+                ("RT", digest.metric(stats, rating, ".2f", "total_rating")),
+            ]
+            if platform == "pw":
+                score = digest.metric(stats, stats.get("total_score_change", 0), "+g", "total_score_change")
+                stars = digest.metric(stats, stats.get("total_stars_change", 0), "+g", "total_stars_change")
+                record += f"<span>分数 {score}</span><span>星 {stars}</span>"
+                we = self._daily_average(stats, "total_we", count)
+                metrics.append(("WE", digest.metric(stats, we, ".1f", "total_we")))
+            elif platform == "5e":
+                elo = digest.metric(stats, stats.get("total_elo_change", 0.0), "+.2f", "total_elo_change")
+                avg_rws = self._daily_average(stats, "total_rws", count)
+                rws = digest.metric(stats, avg_rws, ".2f", "total_rws")
+                record += f"<span>ELO {elo}</span><span>RWS {rws}</span>"
+            else:
+                rws = self._daily_average(stats, "total_rws", count)
+                metrics.append(("RWS", digest.metric(stats, rws, ".1f", "total_rws")))
+                kast = self._daily_average(stats, "total_kast", count) / 100
+                metrics.append(("KAST", digest.metric(stats, kast, ".0%", "total_kast")))
 
-            nickname = html.escape(stats.get('official_nickname', '未知好友'))
-            wins = stats.get('wins', 0)
-            losses = stats.get('losses', 0)
-            draws = stats.get('draws', 0)
-            total_kills = stats.get('total_kills', 0)
-            total_deaths = stats.get('total_deaths', 0)
-            total_rating = stats.get('total_rating', 0.0)
-            total_rws = stats.get('total_rws', 0.0)
-            total_kast = stats.get('total_kast', 0.0)
-
-            kd = total_kills / total_deaths if total_deaths > 0 else total_kills
-            avg_rating = total_rating / match_count if match_count else 0
-            avg_rws = total_rws / match_count if match_count else 0
-            avg_kast = total_kast / match_count if match_count else 0
-            win_rate = wins / match_count * 100 if match_count else 0
-            tone = 'good' if win_rate >= 60 else ('mid' if win_rate >= 40 else 'bad')
-            record = f"{wins}胜{losses}负"
-            if draws > 0:
-                record += f"{draws}平"
-
+            strip = "\n".join(f"    <div><span>{label}</span><strong>{value}</strong></div>"
+                              for label, value in metrics)
+            games = (archived or {}).get((platform, steam_id), [])
             cards.append(f"""<article class="pw-player">
   <div class="pw-top">
     <div>
-      <div class="player-name">{self._daily_avatar(steam_id, html.unescape(nickname), "official")}<span class="daily-name">{nickname}</span></div>
-      <div class="player-sub">{match_count} 场对局</div>
+      <div class="player-name">{self._daily_avatar(steam_id, name, platform)}<span class="daily-name">{html.escape(name)}</span></div>
+      <div class="player-sub">{count} 场对局</div>
     </div>
-    <div class="win-pill {tone}">{win_rate:.0f}%</div>
+    <div class="win-pill {tone}">{rate:.0f}%</div>
   </div>
   <div class="record-line">{record}</div>
   <div class="stat-strip">
-    <div><span>K/D</span><strong>{digest.metric(stats, kd, '.1f', 'total_kills', 'total_deaths')}</strong></div>
-    <div><span>RT</span><strong>{digest.metric(stats, avg_rating, '.2f', 'total_rating')}</strong></div>
-    <div><span>RWS</span><strong>{digest.metric(stats, avg_rws, '.1f', 'total_rws')}</strong></div>
-    <div><span>KAST</span><strong>{digest.metric(stats, avg_kast / 100, '.0%', 'total_kast')}</strong></div>
+{strip}
   </div>
-  {digest.personal_card("official", (archived or {}).get(("official", steam_id), []), stats)}
+  {digest.personal_card(platform, games, stats)}
 </article>""")
-
-        if not cards:
-            return None
-        return '<div class="pw-grid">' + ''.join(cards) + '</div>'
+        return '<div class="pw-grid">' + ''.join(cards) + '</div>' if cards else None
 
     def build_pw_leaderboard_html(self, history_stats_data):
         """生成完美平台历史战绩排行榜 HTML。"""

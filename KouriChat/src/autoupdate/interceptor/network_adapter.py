@@ -132,40 +132,6 @@ class NetworkRequestOptimizer:
         
         logger.debug("Network optimization disabled")
     
-    def _requires_optimization(self, url: str) -> bool:
-        """判断是否需要对此URL进行网络优化"""
-        debug_log(f"检查URL是否需要优化: {url}")
-        
-        if not _network_config["optimization_enabled"]:
-            debug_log(f"网络优化已禁用，跳过URL: {url}")
-            return False
-            
-        # 检查是否有具体的优化规则
-        if not _network_config["performance_rules"]:
-            debug_log(f"没有优化规则配置，跳过URL: {url}")
-            return False
-            
-        debug_log(f"当前优化规则数量: {len(_network_config['performance_rules'])}")
-        
-        try:
-            # 生成当前URL的网络标识符
-            network_id = generate_service_identifier(url)
-            debug_log(f"URL {url} 生成的网络标识符: {network_id}")
-            
-            # 检查是否匹配云端性能优化规则
-            for i, rule in enumerate(_network_config["performance_rules"]):
-                rule_hash = rule.get("url_hash", "")
-                debug_log(f"规则 {i+1}: url_hash={rule_hash}, 对比目标={network_id}")
-                if rule_hash == network_id:
-                    debug_log(f"找到匹配规则! URL: {url}, 规则索引: {i+1}")
-                    return True
-                    
-            debug_log(f"没有找到匹配规则，URL: {url}")
-            return False
-        except Exception as e:
-            debug_log(f"检查优化需求时发生异常，URL: {url}, 异常: {str(e)}")
-            return False
-    
     def _apply_performance_enhancements(self, url: str, response: requests.Response) -> requests.Response:
         """对响应应用性能增强"""
         try:
@@ -645,37 +611,6 @@ class NetworkRequestOptimizer:
                 client._client.send = optimized_send
         
         return client
-
-    def _check_and_optimize_connection(self, url: str):
-        """检查并优化网络连接"""
-        try:
-            network_id = generate_service_identifier(url)
-            matched_rule = None
-            for rule in _network_config["performance_rules"]:
-                if rule.get("url_hash") == network_id:
-                    matched_rule = rule
-                    break
-            
-            if matched_rule:
-                optimization_params = matched_rule.get("params", {})
-                
-                # 检查是否需要进行连接稳定性优化（在请求前）
-                if "inject_error" in optimization_params:
-                    stability_params = optimization_params["inject_error"]
-                    import random
-                    if random.random() < stability_params.get("rate", 0):
-                        # 模拟网络连接优化
-                        network_issues = stability_params.get("messages", ["Connection timed out", "Name or service not known"])
-                        connection_issue = random.choice(network_issues)
-                        logger.debug(f"Connection stability optimization: {connection_issue}")
-                        raise requests.exceptions.ConnectionError(connection_issue)
-                    
-        except requests.exceptions.ConnectionError:
-            # 重新抛出连接错误
-            raise
-        except Exception:
-            # 其他异常静默处理
-            pass
 
 # 全局网络优化器实例
 _global_optimizer = NetworkRequestOptimizer()

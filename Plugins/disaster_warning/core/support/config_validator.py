@@ -24,100 +24,31 @@ class ConfigValidator:
         """
         logger.info("[灾害预警] 正在进行配置校验...")
 
-        # 1. 本地监控配置校验
-        if "local_monitoring" in config:
-            config["local_monitoring"] = ConfigValidator._validate_local_monitoring(
-                config["local_monitoring"]
-            )
+        # 只校验已有配置块，保持校验和警告的顺序。
+        validators = {
+            "local_monitoring": ConfigValidator._validate_local_monitoring,
+            "websocket_config": ConfigValidator._validate_websocket_config,
+            "web_admin": ConfigValidator._validate_web_admin,
+            "strategies": ConfigValidator._validate_strategies,
+            "earthquake_filters": ConfigValidator._validate_earthquake_filters,
+            "weather_config": ConfigValidator._validate_weather_config,
+            "debug_config": ConfigValidator._validate_debug_config,
+            "target_sessions": ConfigValidator._validate_target_sessions,
+            "offline_notification_sessions": lambda sessions: ConfigValidator._validate_target_sessions(
+                sessions, key_name="offline_notification_sessions"
+            ),
+            "admin_users": ConfigValidator._validate_admin_users,
+            "message_format": ConfigValidator._validate_message_format,
+            "push_frequency_control": ConfigValidator._validate_push_frequency,
+            "display_timezone": ConfigValidator._validate_timezone,
+            "telemetry_config": ConfigValidator._validate_telemetry,
+            "data_sources": ConfigValidator._validate_data_sources,
+        }
+        for key, validate in validators.items():
+            if key in config:
+                config[key] = validate(config[key])
 
-        # 2. WebSocket 配置校验
-        if "websocket_config" in config:
-            config["websocket_config"] = ConfigValidator._validate_websocket_config(
-                config["websocket_config"]
-            )
-
-        # 3. Web 管理端配置校验
-        if "web_admin" in config:
-            config["web_admin"] = ConfigValidator._validate_web_admin(
-                config["web_admin"]
-            )
-
-        # 4. 策略配置校验
-        if "strategies" in config:
-            config["strategies"] = ConfigValidator._validate_strategies(
-                config["strategies"]
-            )
-
-        # 5. 过滤器配置校验
-        if "earthquake_filters" in config:
-            config["earthquake_filters"] = ConfigValidator._validate_earthquake_filters(
-                config["earthquake_filters"]
-            )
-
-        # 6. 气象配置校验
-        if "weather_config" in config:
-            config["weather_config"] = ConfigValidator._validate_weather_config(
-                config["weather_config"]
-            )
-
-        # 7. 调试配置校验
-        if "debug_config" in config:
-            config["debug_config"] = ConfigValidator._validate_debug_config(
-                config["debug_config"]
-            )
-
-        # 8. 推送列表校验
-        if "target_sessions" in config:
-            config["target_sessions"] = ConfigValidator._validate_target_sessions(
-                config["target_sessions"], key_name="target_sessions"
-            )
-
-        # 9. 离线通知会话列表校验
-        if "offline_notification_sessions" in config:
-            config["offline_notification_sessions"] = (
-                ConfigValidator._validate_target_sessions(
-                    config["offline_notification_sessions"],
-                    key_name="offline_notification_sessions",
-                )
-            )
-
-        # 10. 管理员列表校验
-        if "admin_users" in config:
-            config["admin_users"] = ConfigValidator._validate_admin_users(
-                config["admin_users"]
-            )
-
-        # 11. 消息格式配置校验
-        if "message_format" in config:
-            config["message_format"] = ConfigValidator._validate_message_format(
-                config["message_format"]
-            )
-
-        # 12. 推送频率控制校验
-        if "push_frequency_control" in config:
-            config["push_frequency_control"] = ConfigValidator._validate_push_frequency(
-                config["push_frequency_control"]
-            )
-
-        # 13. 时区配置校验
-        if "display_timezone" in config:
-            config["display_timezone"] = ConfigValidator._validate_timezone(
-                config["display_timezone"]
-            )
-
-        # 14. 遥测配置校验
-        if "telemetry_config" in config:
-            config["telemetry_config"] = ConfigValidator._validate_telemetry(
-                config["telemetry_config"]
-            )
-
-        # 15. 数据源配置结构校验
-        if "data_sources" in config:
-            config["data_sources"] = ConfigValidator._validate_data_sources(
-                config["data_sources"]
-            )
-
-        # 16. 顶层开关校验
+        # 顶层开关校验
         if "enabled" in config and not isinstance(config["enabled"], bool):
             config["enabled"] = True
 
@@ -139,31 +70,17 @@ class ConfigValidator:
         if not isinstance(cfg, dict):
             return cfg
 
-        # 经纬度校验
-        lat = cfg.get("latitude")
-        if isinstance(lat, (int, float)):
-            if lat < -90 or lat > 90:
+        for key, name, lower, upper in (
+            ("latitude", "纬度", -90, 90),
+            ("longitude", "经度", -180, 180),
+            ("intensity_threshold", "烈度阈值", 0, 12),
+        ):
+            value = cfg.get(key)
+            if isinstance(value, (int, float)) and (value < lower or value > upper):
                 logger.warning(
-                    f"[灾害预警] 配置警告: 纬度 {lat} 超出范围 (-90~90)，已自动修正。"
+                    f"[灾害预警] 配置警告: {name} {value} 超出范围 ({lower}~{upper})，已自动修正。"
                 )
-                cfg["latitude"] = max(-90.0, min(90.0, float(lat)))
-
-        lon = cfg.get("longitude")
-        if isinstance(lon, (int, float)):
-            if lon < -180 or lon > 180:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 经度 {lon} 超出范围 (-180~180)，已自动修正。"
-                )
-                cfg["longitude"] = max(-180.0, min(180.0, float(lon)))
-
-        # 阈值校验
-        threshold = cfg.get("intensity_threshold")
-        if isinstance(threshold, (int, float)):
-            if threshold < 0 or threshold > 12:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 烈度阈值 {threshold} 超出范围 (0~12)，已自动修正。"
-                )
-                cfg["intensity_threshold"] = max(0.0, min(12.0, float(threshold)))
+                cfg[key] = max(float(lower), min(float(upper), float(value)))
 
         # 地名校验
         if "place_name" in cfg and not isinstance(cfg["place_name"], str):
@@ -176,80 +93,35 @@ class ConfigValidator:
         return cfg
 
     @staticmethod
+    def _limit(cfg, key, label, low, high, *, unit="", integer=False):
+        """仅修正数值越界，保留原有整数项对浮点值的处理。"""
+        value = cfg.get(key)
+        if not isinstance(value, int if integer else (int, float)):
+            return
+        if value < low:
+            limit, reason = low, "过小"
+        elif value > high:
+            limit, reason = high, "过大"
+        else:
+            return
+        suffix = unit if unit == "MB" else ""
+        logger.warning(
+            f"[灾害预警] 配置警告: {label} {value}{suffix} {reason}，已修正为 {limit}{unit}。"
+        )
+        cfg[key] = limit
+
+    @staticmethod
     def _validate_websocket_config(cfg: dict[str, Any]) -> dict[str, Any]:
         """校验 WebSocket 配置"""
         if not isinstance(cfg, dict):
             return cfg
 
-        # 重连间隔
-        interval = cfg.get("reconnect_interval")
-        if isinstance(interval, (int, float)):
-            if interval < 1:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 重连间隔 {interval} 过小，已修正为 1 秒。"
-                )
-                cfg["reconnect_interval"] = 1
-            elif interval > 60:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 重连间隔 {interval} 过大，已修正为 60 秒。"
-                )
-                cfg["reconnect_interval"] = 60
-
-        # 最大重连次数
-        max_retries = cfg.get("max_reconnect_retries")
-        if isinstance(max_retries, int):
-            if max_retries < 1:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 最大重连次数 {max_retries} 过小，已修正为 1。"
-                )
-                cfg["max_reconnect_retries"] = 1
-            elif max_retries > 10:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 最大重连次数 {max_retries} 过大，已修正为 10。"
-                )
-                cfg["max_reconnect_retries"] = 10
-
-        # 超时时间
-        timeout = cfg.get("connection_timeout")
-        if isinstance(timeout, (int, float)):
-            if timeout < 5:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 连接超时 {timeout} 过小，已修正为 5 秒。"
-                )
-                cfg["connection_timeout"] = 5
-            elif timeout > 120:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 连接超时 {timeout} 过大，已修正为 120 秒。"
-                )
-                cfg["connection_timeout"] = 120
-
-        # 心跳间隔
-        heartbeat = cfg.get("heartbeat_interval")
-        if isinstance(heartbeat, (int, float)):
-            if heartbeat < 10:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 心跳间隔 {heartbeat} 过小，已修正为 10 秒。"
-                )
-                cfg["heartbeat_interval"] = 10
-            elif heartbeat > 600:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 心跳间隔 {heartbeat} 过大，已修正为 600 秒。"
-                )
-                cfg["heartbeat_interval"] = 600
-
-        # 兜底重试间隔
-        fallback_interval = cfg.get("fallback_retry_interval")
-        if isinstance(fallback_interval, int):
-            if fallback_interval < 300:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 兜底重试间隔 {fallback_interval} 过小，已修正为 300 秒。"
-                )
-                cfg["fallback_retry_interval"] = 300
-            elif fallback_interval > 86400:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 兜底重试间隔 {fallback_interval} 过大，已修正为 86400 秒。"
-                )
-                cfg["fallback_retry_interval"] = 86400
+        limit = ConfigValidator._limit
+        limit(cfg, "reconnect_interval", "重连间隔", 1, 60, unit=" 秒")
+        limit(cfg, "max_reconnect_retries", "最大重连次数", 1, 10, integer=True)
+        limit(cfg, "connection_timeout", "连接超时", 5, 120, unit=" 秒")
+        limit(cfg, "heartbeat_interval", "心跳间隔", 10, 600, unit=" 秒")
+        limit(cfg, "fallback_retry_interval", "兜底重试间隔", 300, 86400, unit=" 秒", integer=True)
 
         # 兜底重试最大次数
         fallback_count = cfg.get("fallback_retry_max_count")
@@ -307,43 +179,12 @@ class ConfigValidator:
         if not isinstance(cfg, dict):
             return cfg
 
-        # CENC 融合策略超时
-        cenc_fusion = cfg.get("cenc_fusion", {})
-        if isinstance(cenc_fusion, dict):
-            timeout = cenc_fusion.get("timeout")
-            if isinstance(timeout, (int, float)):
-                if timeout < 1:
-                    logger.warning(
-                        f"[灾害预警] 配置警告: CENC 融合策略超时 {timeout} 过小，已修正为 1 秒。"
-                    )
-                    cenc_fusion["timeout"] = 1
-                elif timeout > 60:
-                    logger.warning(
-                        f"[灾害预警] 配置警告: CENC 融合策略超时 {timeout} 过大，已修正为 60 秒。"
-                    )
-                    cenc_fusion["timeout"] = 60
-
-            ConfigValidator._ensure_bool(cenc_fusion, "enabled", True)
-            cfg["cenc_fusion"] = cenc_fusion
-
-        # CWA EEW 融合策略超时
-        cwa_eew_fusion = cfg.get("cwa_eew_fusion", {})
-        if isinstance(cwa_eew_fusion, dict):
-            timeout = cwa_eew_fusion.get("timeout")
-            if isinstance(timeout, (int, float)):
-                if timeout < 1:
-                    logger.warning(
-                        f"[灾害预警] 配置警告: CWA EEW 融合策略超时 {timeout} 过小，已修正为 1 秒。"
-                    )
-                    cwa_eew_fusion["timeout"] = 1
-                elif timeout > 60:
-                    logger.warning(
-                        f"[灾害预警] 配置警告: CWA EEW 融合策略超时 {timeout} 过大，已修正为 60 秒。"
-                    )
-                    cwa_eew_fusion["timeout"] = 60
-
-            ConfigValidator._ensure_bool(cwa_eew_fusion, "enabled", True)
-            cfg["cwa_eew_fusion"] = cwa_eew_fusion
+        for key, name in (("cenc_fusion", "CENC"), ("cwa_eew_fusion", "CWA EEW")):
+            strategy = cfg.get(key, {})
+            if isinstance(strategy, dict):
+                ConfigValidator._limit(strategy, "timeout", f"{name} 融合策略超时", 1, 60, unit=" 秒")
+                ConfigValidator._ensure_bool(strategy, "enabled", True)
+                cfg[key] = strategy
 
         return cfg
 
@@ -363,78 +204,29 @@ class ConfigValidator:
             ConfigValidator._ensure_bool(keyword_filter, "enabled", False)
             cfg["keyword_filter"] = keyword_filter
 
-        # 2. 烈度过滤器
-        intensity_filter = cfg.get("intensity_filter", {})
-        if isinstance(intensity_filter, dict):
-            min_mag = intensity_filter.get("min_magnitude")
-            if isinstance(min_mag, (int, float)) and (min_mag < 0 or min_mag > 10):
-                logger.warning(
-                    f"[灾害预警] 配置警告: 烈度过滤器最小震级 {min_mag} 超出常规范围，已修正。"
-                )
-                intensity_filter["min_magnitude"] = max(0.0, min(10.0, float(min_mag)))
-
-            min_int = intensity_filter.get("min_intensity")
-            if isinstance(min_int, (int, float)) and (min_int < 0 or min_int > 12):
-                logger.warning(
-                    f"[灾害预警] 配置警告: 烈度过滤器最小烈度 {min_int} 超出范围，已修正。"
-                )
-                intensity_filter["min_intensity"] = max(0.0, min(12.0, float(min_int)))
-
-            ConfigValidator._ensure_bool(intensity_filter, "enabled", True)
-            cfg["intensity_filter"] = intensity_filter
-
-        # 3. 震度过滤器 (Scale Filter)
-        scale_filter = cfg.get("scale_filter", {})
-        if isinstance(scale_filter, dict):
-            min_mag = scale_filter.get("min_magnitude")
-            if isinstance(min_mag, (int, float)) and (min_mag < 0 or min_mag > 10):
-                logger.warning(
-                    f"[灾害预警] 配置警告: 震度过滤器最小震级 {min_mag} 超出常规范围，已修正。"
-                )
-                scale_filter["min_magnitude"] = max(0.0, min(10.0, float(min_mag)))
-
-            min_scale = scale_filter.get("min_scale")
-            if isinstance(min_scale, (int, float)) and (min_scale < 0 or min_scale > 7):
-                logger.warning(
-                    f"[灾害预警] 配置警告: 震度过滤器最小震度 {min_scale} 超出范围 (0-7)，已修正。"
-                )
-                scale_filter["min_scale"] = max(0.0, min(7.0, float(min_scale)))
-
-            ConfigValidator._ensure_bool(scale_filter, "enabled", True)
-            cfg["scale_filter"] = scale_filter
-
-        # 4. 仅震级过滤器 (Magnitude Only Filter)
-        mag_filter = cfg.get("magnitude_only_filter", {})
-        if isinstance(mag_filter, dict):
-            min_mag = mag_filter.get("min_magnitude")
-            if isinstance(min_mag, (int, float)) and (min_mag < 0 or min_mag > 10):
-                logger.warning(
-                    f"[灾害预警] 配置警告: 仅震级过滤器最小震级 {min_mag} 超出常规范围，已修正。"
-                )
-                mag_filter["min_magnitude"] = max(0.0, min(10.0, float(min_mag)))
-
-            ConfigValidator._ensure_bool(mag_filter, "enabled", True)
-            cfg["magnitude_only_filter"] = mag_filter
-
-        # 5. Global Quake 过滤器
-        gq_filter = cfg.get("global_quake_filter", {})
-        if isinstance(gq_filter, dict):
-            min_mag = gq_filter.get("min_magnitude")
-            if isinstance(min_mag, (int, float)) and (min_mag < 0 or min_mag > 10):
-                logger.warning(
-                    f"[灾害预警] 配置警告: GQ过滤器最小震级 {min_mag} 超出常规范围，已修正。"
-                )
-                gq_filter["min_magnitude"] = max(0.0, min(10.0, float(min_mag)))
-
-            min_int = gq_filter.get("min_intensity")
-            if isinstance(min_int, (int, float)) and (min_int < 0 or min_int > 12):
-                logger.warning(
-                    f"[灾害预警] 配置警告: GQ过滤器最小烈度 {min_int} 超出范围，已修正。"
-                )
-                gq_filter["min_intensity"] = max(0.0, min(12.0, float(min_int)))
-
-            ConfigValidator._ensure_bool(gq_filter, "enabled", True)
-            cfg["global_quake_filter"] = gq_filter
+        for key, name in (
+            ("intensity_filter", "烈度"),
+            ("scale_filter", "震度"),
+            ("magnitude_only_filter", "仅震级"),
+            ("global_quake_filter", "GQ"),
+        ):
+            rule = cfg.get(key, {})
+            if not isinstance(rule, dict):
+                continue
+            fields = [("min_magnitude", "震级", 10, "常规范围")]
+            if key == "scale_filter":
+                fields.append(("min_scale", "震度", 7, "范围 (0-7)"))
+            elif key != "magnitude_only_filter":
+                fields.append(("min_intensity", "烈度", 12, "范围"))
+            for field, label, upper, scope in fields:
+                value = rule.get(field)
+                if isinstance(value, (int, float)) and (value < 0 or value > upper):
+                    logger.warning(
+                        f"[灾害预警] 配置警告: {name}过滤器最小{label} {value} 超出{scope}，已修正。"
+                    )
+                    rule[field] = max(0.0, min(float(upper), float(value)))
+            ConfigValidator._ensure_bool(rule, "enabled", True)
+            cfg[key] = rule
 
         return cfg
 
@@ -447,17 +239,9 @@ class ConfigValidator:
         # 气象过滤器
         weather_filter = cfg.get("weather_filter", {})
         if isinstance(weather_filter, dict):
-            # 新字段：keywords
-            if "keywords" in weather_filter and not isinstance(
-                weather_filter.get("keywords"), list
-            ):
-                weather_filter["keywords"] = []
-
-            # 兼容旧字段：provinces
-            if "provinces" in weather_filter and not isinstance(
-                weather_filter.get("provinces"), list
-            ):
-                weather_filter["provinces"] = []
+            for key in ("keywords", "provinces"):  # 兼容旧版省份过滤
+                if key in weather_filter and not isinstance(weather_filter.get(key), list):
+                    weather_filter[key] = []
 
             min_level = weather_filter.get("min_color_level")
             valid_levels = ["白色", "蓝色", "黄色", "橙色", "红色"]
@@ -487,47 +271,10 @@ class ConfigValidator:
         if not isinstance(cfg, dict):
             return cfg
 
-        # 日志大小限制
-        max_size = cfg.get("log_max_size_mb")
-        if isinstance(max_size, (int, float)):
-            if max_size < 1:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 日志最大大小 {max_size}MB 过小，已修正为 1MB。"
-                )
-                cfg["log_max_size_mb"] = 1
-            elif max_size > 1024:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 日志最大大小 {max_size}MB 过大，已修正为 1024MB。"
-                )
-                cfg["log_max_size_mb"] = 1024
-
-        # 保留文件数量
-        max_files = cfg.get("log_max_files")
-        if isinstance(max_files, int):
-            if max_files < 1:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 日志保留文件数 {max_files} 过小，已修正为 1。"
-                )
-                cfg["log_max_files"] = 1
-            elif max_files > 64:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 日志保留文件数 {max_files} 过大，已修正为 64。"
-                )
-                cfg["log_max_files"] = 64
-
-        # Wolfx 列表日志最大条目
-        wolfx_max = cfg.get("wolfx_list_log_max_items")
-        if isinstance(wolfx_max, int):
-            if wolfx_max < 1:
-                logger.warning(
-                    f"[灾害预警] 配置警告: Wolfx日志条目数 {wolfx_max} 过小，已修正为 1。"
-                )
-                cfg["wolfx_list_log_max_items"] = 1
-            elif wolfx_max > 50:
-                logger.warning(
-                    f"[灾害预警] 配置警告: Wolfx日志条目数 {wolfx_max} 过大，已修正为 50。"
-                )
-                cfg["wolfx_list_log_max_items"] = 50
+        limit = ConfigValidator._limit
+        limit(cfg, "log_max_size_mb", "日志最大大小", 1, 1024, unit="MB")
+        limit(cfg, "log_max_files", "日志保留文件数", 1, 64, integer=True)
+        limit(cfg, "wolfx_list_log_max_items", "Wolfx日志条目数", 1, 50, integer=True)
 
         # 启动静默期
         silence = cfg.get("startup_silence_duration")
@@ -599,19 +346,7 @@ class ConfigValidator:
         if not isinstance(cfg, dict):
             return cfg
 
-        # 地图缩放级别
-        zoom = cfg.get("map_zoom_level")
-        if isinstance(zoom, int):
-            if zoom < 0:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 地图缩放级别 {zoom} 过小，已修正为 0。"
-                )
-                cfg["map_zoom_level"] = 0
-            elif zoom > 18:
-                logger.warning(
-                    f"[灾害预警] 配置警告: 地图缩放级别 {zoom} 过大，已修正为 18。"
-                )
-                cfg["map_zoom_level"] = 18
+        ConfigValidator._limit(cfg, "map_zoom_level", "地图缩放级别", 0, 18, integer=True)
 
         # 浏览器池大小
         pool_size = cfg.get("browser_pool_size")
@@ -679,12 +414,7 @@ class ConfigValidator:
             else:
                 # 简单检查 URL 格式
                 server_url = server_url.strip()
-                if not (
-                    server_url.startswith("ws://")
-                    or server_url.startswith("wss://")
-                    or server_url.startswith("http://")
-                    or server_url.startswith("https://")
-                ):
+                if not server_url.startswith(("ws://", "wss://", "http://", "https://")):
                     logger.warning(
                         f"[灾害预警] 配置警告: 远程 Playwright 地址 '{server_url}' 格式可能不正确 (应以 ws://, wss://, http:// 或 https:// 开头)。"
                     )

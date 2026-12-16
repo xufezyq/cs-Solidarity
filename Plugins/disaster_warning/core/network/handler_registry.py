@@ -11,6 +11,17 @@ from disaster_warning.compat import logger
 from ..network.websocket_manager import WebSocketManager
 
 
+def _attach_connection(event, name, info, **extra):
+    if info and isinstance(getattr(event, "raw_data", None), dict):
+        event.raw_data["connection_info"] = {
+            "connection_name": name,
+            "uri": info.get("uri"),
+            "connection_type": info.get("connection_type"),
+            "established_time": info.get("established_time"),
+            **extra,
+        }
+
+
 class WebSocketHandlerRegistry:
     """WebSocket消息处理器注册中心"""
 
@@ -193,23 +204,7 @@ class WebSocketHandlerRegistry:
                         event = handler.parse_message(json.dumps(payload))
 
                         if event:
-                            # 增强事件信息
-                            if (
-                                connection_info
-                                and hasattr(event, "raw_data")
-                                and isinstance(event.raw_data, dict)
-                            ):
-                                event.raw_data["connection_info"] = {
-                                    "connection_name": connection_name,
-                                    "uri": connection_info.get("uri"),
-                                    "connection_type": connection_info.get(
-                                        "connection_type"
-                                    ),
-                                    "established_time": connection_info.get(
-                                        "established_time"
-                                    ),
-                                    "source_channel": source,
-                                }
+                            _attach_connection(event, connection_name, connection_info, source_channel=source)
 
                             logger.debug(f"[灾害预警] {source} 解析成功: {event.id}")
 
@@ -332,77 +327,24 @@ class WebSocketHandlerRegistry:
             except (json.JSONDecodeError, AttributeError, TypeError):
                 pass
 
-            # 尝试EEW处理器
-            eew_handler = self.service.handlers.get("jma_p2p")
-            if eew_handler:
+            # 先尝试速报，未命中或失败时再交给地震情報处理器。
+            for handler_id, label in (("jma_p2p", "P2P EEW"), ("jma_p2p_info", "P2P地震情報")):
+                handler = self.service.handlers.get(handler_id)
+                if not handler:
+                    continue
                 try:
-                    event = eew_handler.parse_message(message)
+                    event = handler.parse_message(message)
                     if event:
-                        # 利用connection_info增强事件信息
-                        if (
-                            connection_info
-                            and hasattr(event, "raw_data")
-                            and isinstance(event.raw_data, dict)
-                        ):
-                            event.raw_data["connection_info"] = {
-                                "connection_name": connection_name,
-                                "uri": connection_info.get("uri"),
-                                "connection_type": connection_info.get(
-                                    "connection_type"
-                                ),
-                                "established_time": connection_info.get(
-                                    "established_time"
-                                ),
-                            }
-
-                        logger.debug(f"[灾害预警] P2P EEW处理器解析成功: {event.id}")
+                        _attach_connection(event, connection_name, connection_info)
+                        logger.debug(f"[灾害预警] {label}处理器解析成功: {event.id}")
                         await self.service._handle_disaster_event(event)
                         return
                 except Exception as e:
                     logger.error(
-                        f"[灾害预警] P2P EEW处理器解析失败 - 连接: {connection_name}, 错误: {e}"
+                        f"[灾害预警] {label}处理器解析失败 - 连接: {connection_name}, 错误: {e}"
                     )
                     if connection_info:
-                        logger.error(
-                            f"[灾害预警] 连接信息 - URI: {connection_info.get('uri')}"
-                        )
-
-            # 尝试地震情報处理器
-            info_handler = self.service.handlers.get("jma_p2p_info")
-            if info_handler:
-                try:
-                    event = info_handler.parse_message(message)
-                    if event:
-                        # 利用connection_info增强事件信息
-                        if (
-                            connection_info
-                            and hasattr(event, "raw_data")
-                            and isinstance(event.raw_data, dict)
-                        ):
-                            event.raw_data["connection_info"] = {
-                                "connection_name": connection_name,
-                                "uri": connection_info.get("uri"),
-                                "connection_type": connection_info.get(
-                                    "connection_type"
-                                ),
-                                "established_time": connection_info.get(
-                                    "established_time"
-                                ),
-                            }
-
-                        logger.debug(
-                            f"[灾害预警] P2P地震情報处理器解析成功: {event.id}"
-                        )
-                        await self.service._handle_disaster_event(event)
-                        return
-                except Exception as e:
-                    logger.error(
-                        f"[灾害预警] P2P地震情報处理器解析失败 - 连接: {connection_name}, 错误: {e}"
-                    )
-                    if connection_info:
-                        logger.error(
-                            f"[灾害预警] 连接信息 - URI: {connection_info.get('uri')}"
-                        )
+                        logger.error(f"[灾害预警] 连接信息 - URI: {connection_info.get('uri')}")
 
             logger.debug("[灾害预警] P2P处理器返回None，无有效事件")
 
@@ -488,23 +430,7 @@ class WebSocketHandlerRegistry:
                         # 解析消息
                         event = handler.parse_message(message)
                         if event:
-                            # 利用connection_info增强事件信息
-                            if (
-                                connection_info
-                                and hasattr(event, "raw_data")
-                                and isinstance(event.raw_data, dict)
-                            ):
-                                event.raw_data["connection_info"] = {
-                                    "connection_name": connection_name,
-                                    "uri": connection_info.get("uri"),
-                                    "connection_type": connection_info.get(
-                                        "connection_type"
-                                    ),
-                                    "established_time": connection_info.get(
-                                        "established_time"
-                                    ),
-                                    "source_channel": msg_type,
-                                }
+                            _attach_connection(event, connection_name, connection_info, source_channel=msg_type)
 
                             await self.service._handle_disaster_event(event)
                             return
@@ -550,22 +476,7 @@ class WebSocketHandlerRegistry:
                 try:
                     event = handler.parse_message(message)
                     if event:
-                        # 利用connection_info增强事件信息
-                        if (
-                            connection_info
-                            and hasattr(event, "raw_data")
-                            and isinstance(event.raw_data, dict)
-                        ):
-                            event.raw_data["connection_info"] = {
-                                "connection_name": connection_name,
-                                "uri": connection_info.get("uri"),
-                                "connection_type": connection_info.get(
-                                    "connection_type"
-                                ),
-                                "established_time": connection_info.get(
-                                    "established_time"
-                                ),
-                            }
+                        _attach_connection(event, connection_name, connection_info)
 
                         logger.debug(
                             f"[灾害预警] Global Quake处理器解析成功: {event.id}"
